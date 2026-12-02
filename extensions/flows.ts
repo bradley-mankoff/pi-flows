@@ -21,6 +21,13 @@
  * loaded extension, so this process's environment is not one node's. Handlers use their
  * ctx and this file's own state, never pi.*, for the same reason.
  *
+ * Checks run as child processes the handler awaits, never with spawnSync. A synchronous
+ * spawn stops this whole process for as long as the check runs, and the process hosts every
+ * node of the Run: a full test suite under load took 521 seconds and Archon's idle watchdog
+ * ended the node at 5 minutes (pi-flows-hwd). Awaiting keeps the process responsive, but it
+ * does not by itself reset that watchdog: pi sends Archon nothing while a boundary handler
+ * runs, so the node's idle_timeout must still outlast its slowest check.
+ *
  * Check scripts live in the checks/ folder beside this package's extensions/, one short
  * script each, and exit 0 to pass or print, and exit 1 to fail, the message to send back;
  * that message ends with a sentence saying what to do about the failure, in the agent's
@@ -40,7 +47,7 @@
  * changed-files would compare the tree with itself. A node's first attempt writes the
  * file, later attempts read it, and a fresh node has a fresh artifacts folder.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -166,28 +173,41 @@ const finalMessageOf = (event: AgentBeforeSettleEvent): string => {
 	return "";
 };
 
+/** How a check's process ended: its exit code and output, or the error that kept it from running. */
+type CheckResult = { status: number | null; stdout: string; stderr: string; error?: Error };
+
+/** Run a script as a child process and wait for it without blocking this process's event loop. */
+const runScript = (script: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<CheckResult> =>
+	new Promise((resolve) => {
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		const child = spawn(script, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		const text = (chunks: Buffer[]): string => Buffer.concat(chunks).toString("utf8");
+		// A spawn that fails emits error and may never emit close, so either one settles the wait.
+		child.once("error", (error) => resolve({ status: null, stdout: text(stdout), stderr: text(stderr), error }));
+		child.once("close", (status) => resolve({ status, stdout: text(stdout), stderr: text(stderr) }));
+	});
+
 /** Run one check in the worktree; undefined when it passed, else the message to send back. */
-const runCheck = (
+const runCheck = async (
 	check: Check,
 	marker: Marker,
 	session: Session,
 	cwd: string,
 	finalMessageFile: string,
-): string | undefined => {
+): Promise<string | undefined> => {
 	const script = join(checksDir(), check.name);
 	if (!existsSync(script)) {
 		return `flows: the check "${check.name}" is not in the checks folder.`;
 	}
-	const result = spawnSync(script, check.args, {
-		cwd,
-		encoding: "utf8",
-		env: {
-			...process.env,
-			ARTIFACTS_DIR: marker.artifacts,
-			FLOWS_CHECK: marker.check ?? "",
-			FLOWS_START_TREE: session.startTree ?? "",
-			FLOWS_FINAL_MESSAGE: finalMessageFile,
-		},
+	const result = await runScript(script, check.args, cwd, {
+		...process.env,
+		ARTIFACTS_DIR: marker.artifacts,
+		FLOWS_CHECK: marker.check ?? "",
+		FLOWS_START_TREE: session.startTree ?? "",
+		FLOWS_FINAL_MESSAGE: finalMessageFile,
 	});
 	if (result.error) return `flows: cannot run "${check.name}": ${result.error.message}`;
 	if (result.status === 0) return undefined;
@@ -273,10 +293,10 @@ const onBeforeAgentStart = (event: BeforeAgentStartEvent, ctx: ExtensionContext)
  * send-backs the agent may finish, and the failures go to the artifacts folder. A session
  * without a marker is left alone.
  */
-const onBeforeSettle = (
+const onBeforeSettle = async (
 	event: AgentBeforeSettleEvent,
 	ctx: ExtensionContext,
-): AgentBeforeSettleEventResult | undefined => {
+): Promise<AgentBeforeSettleEventResult | undefined> => {
 	if (event.outcome !== "completed") return undefined;
 	const session = sessionFor(ctx);
 	const marker = session.marker ?? markerOf(ctx, event);
@@ -291,7 +311,7 @@ const onBeforeSettle = (
 	try {
 		writeFileSync(finalMessageFile, finalMessageOf(event));
 		for (const check of checks) {
-			const failure = runCheck(check, marker, session, ctx.cwd, finalMessageFile);
+			const failure = await runCheck(check, marker, session, ctx.cwd, finalMessageFile);
 			if (failure !== undefined) failures.push(failure);
 		}
 	} finally {
