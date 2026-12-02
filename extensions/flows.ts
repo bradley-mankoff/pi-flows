@@ -136,11 +136,13 @@ const isTextBlock = (part: unknown): part is TextBlock => {
 	return part.type === "text" && isText(part.text);
 };
 
+/** Whether a message carries a content field, so textOf can read it. Primitives fail the object check before the in check, so they read as no content rather than throwing. */
+const hasContent = (message: MessageInput): message is PiMessageInput | TestSessionInput =>
+	typeof message === "object" && message !== null && "content" in message;
+
 /** The text a message carries: what the marker is looked for in, and what the tests read. */
 export const textOf = (message: MessageInput): string => {
-	if (message === null || message === undefined) {return "";}
-
-	if (!("content" in message)) {return "";}
+	if (!hasContent(message)) {return "";}
 
 	const content: unknown = message.content;
 
