@@ -17,6 +17,7 @@ import { textOf } from "../extensions/flows.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const flowsExtension = join(root, "extensions", "flows.ts");
 const testProvider = join(root, "tests", "fixtures", "flows-test-provider.ts");
+const ticker = join(root, "tests", "fixtures", "flows-ticker.ts");
 
 type Step = { text: string } | { tool: string; arguments: Record<string, unknown> };
 type Request = { step: number; messages: string[] };
@@ -107,7 +108,10 @@ type Run = {
 /** The messages the extension sent back into the session, in order. */
 const sentBacksOf = (run: Run): SessionLine[] => run.session.filter((entry) => entry.type === "custom_message");
 
-const runPi = (workspace: Workspace, prompt: string, steps: Step[]): Run => {
+/** Extra extensions and environment one test loads beside the provider and Flows. */
+type Extras = { extensions?: string[]; env?: Record<string, string> };
+
+const runPi = (workspace: Workspace, prompt: string, steps: Step[], extras: Extras = {}): Run => {
 	const requestLog = join(workspace.dir, "requests.jsonl");
 	const script = join(workspace.dir, "script.json");
 	const sessionsBefore = new Set(sessionFiles(join(workspace.agentDir, "sessions")));
@@ -115,7 +119,19 @@ const runPi = (workspace: Workspace, prompt: string, steps: Step[]): Run => {
 	writeFileSync(requestLog, "");
 	const result = spawnSync(
 		"pi",
-		["-ns", "-ne", "-e", testProvider, "-e", flowsExtension, "-p", "--model", "test/agent", prompt],
+		[
+			"-ns",
+			"-ne",
+			"-e",
+			testProvider,
+			"-e",
+			flowsExtension,
+			...(extras.extensions ?? []).flatMap((extension) => ["-e", extension]),
+			"-p",
+			"--model",
+			"test/agent",
+			prompt,
+		],
 		{
 			cwd: workspace.repo,
 			encoding: "utf8",
@@ -130,6 +146,7 @@ const runPi = (workspace: Workspace, prompt: string, steps: Step[]): Run => {
 				PI_TELEMETRY: "0",
 				FLOWS_TEST_LOG: requestLog,
 				FLOWS_TEST_SCRIPT: script,
+				...extras.env,
 			},
 		},
 	);
@@ -333,6 +350,28 @@ test("the marker's check field is the command check-passes runs", () => {
 		assert.equal(run.requests.length, 1);
 		assert.deepEqual(sentBacksOf(run), []);
 		assert.equal(readFileSync(join(workspace.repo, "work.txt"), "utf8"), "work\n");
+	} finally {
+		clearWorkspace(workspace);
+	}
+});
+
+test("pi's event loop keeps running while a check runs, so the rest of the process is not frozen", () => {
+	const workspace = makeWorkspace({ work: ["check-passes"] });
+	try {
+		const ticks = join(workspace.dir, "ticks");
+		const during = join(workspace.dir, "ticks-during-check");
+		writeFileSync(ticks, "");
+		// The check counts the ticker's lines as it starts and again 1.5 seconds later.
+		const check = `a=$(wc -l < '${ticks}'); sleep 1.5; b=$(wc -l < '${ticks}'); echo $((b - a)) > '${during}'`;
+		const run = runPi(workspace, `${markerFor(workspace, "work", { check })}\nDo the work.`, [{ text: "done" }], {
+			extensions: [ticker],
+			env: { FLOWS_TICK_LOG: ticks },
+		});
+		assert.equal(run.status, 0, run.stderr || run.stdout);
+		assert.deepEqual(sentBacksOf(run), []);
+		// 1.5 seconds at one tick per 50 ms is 30 ticks; a blocked loop gives 0.
+		const ticksDuringCheck = Number(readFileSync(during, "utf8").trim());
+		assert.ok(ticksDuringCheck >= 10, `the ticker fired ${String(ticksDuringCheck)} times while the check ran`);
 	} finally {
 		clearWorkspace(workspace);
 	}
