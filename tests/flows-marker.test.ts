@@ -23,6 +23,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
+import { isJsonObject, isText } from "../extensions/flows.ts";
 
 const root = join(import.meta.dirname, "..");
 
@@ -60,13 +61,11 @@ const markerLine = (text: string): number | undefined => {
 		return undefined;
 	}
 
-	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+	if (!isJsonObject(parsed)) {return undefined;}
 
-	const { node, flows, artifacts } = parsed as Record<string, unknown>;
+	const { node, flows, artifacts } = parsed;
 
-	if (typeof node !== "string" || typeof flows !== "string" || typeof artifacts !== "string") {
-		return undefined;
-	}
+	if (!isText(node) || !isText(flows) || !isText(artifacts)) {return undefined;}
 
 	return isAbsolute(artifacts) ? index + 1 : undefined;
 };

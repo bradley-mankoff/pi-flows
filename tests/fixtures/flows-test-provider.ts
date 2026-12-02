@@ -15,24 +15,37 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { Api, AssistantMessage, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { textOf } from "../../extensions/flows.ts";
+import type { Api, AssistantMessage, JsonObject, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
+import { isJsonObject, isText, textOf } from "../../extensions/flows.ts";
 
 const api = "flows-test";
 const log = process.env.FLOWS_TEST_LOG ?? "/dev/null";
 
-type Step = { text: string } | { tool: string; arguments: Record<string, unknown> };
+type Step = { text: string } | { tool: string; arguments: JsonObject };
+
+/** Whether a parsed script entry is a step the provider can answer with. */
+const isStep = (value: unknown): value is Step => {
+	if (!isJsonObject(value)) {return false;}
+
+	if (isText(value.text)) {return true;}
+
+	return isText(value.tool) && isJsonObject(value.arguments);
+};
 
 const script: Array<Step> = (() => {
 	const path = process.env.FLOWS_TEST_SCRIPT;
 
 	if (!path) {return [];}
 
+	let parsed: unknown;
+
 	try {
-		return JSON.parse(readFileSync(path, "utf8")) as Array<Step>;
+		parsed = JSON.parse(readFileSync(path, "utf8"));
 	} catch {
 		return [];
 	}
+
+	return Array.isArray(parsed) ? parsed.filter(isStep) : [];
 })();
 
 let request = 0;
@@ -41,6 +54,7 @@ const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: false,
+	// SAFETY: the literal holds only "text", the one modality this scripted provider speaks.
 	input: ["text"] as Array<"text" | "image">,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
@@ -66,48 +80,51 @@ const message = (requested: Model<Api>, rest: Partial<AssistantMessage>): Assist
 	...rest,
 });
 
-export default function flowsTestProvider(pi: ExtensionAPI): void {
-	const streamSimple = (requested: Model<Api>, context: unknown, _options?: SimpleStreamOptions) => {
-		const step = script[request] ?? { text: "done" };
-		appendFileSync(
-			log,
-			`${JSON.stringify({
-				step: request,
-				messages: ((context as { messages?: Array<unknown> }).messages ?? []).map(textOf),
-			})}\n`,
-		);
-		request += 1;
-		const stream = createAssistantMessageEventStream();
-		queueMicrotask(() => {
-			if ("text" in step) {
-				const answer = message(requested, { content: [{ type: "text", text: step.text }] });
-				stream.push({ type: "start", partial: answer });
-				stream.push({ type: "text_start", contentIndex: 0, partial: answer });
-				stream.push({ type: "text_delta", contentIndex: 0, delta: step.text, partial: answer });
-				stream.push({ type: "text_end", contentIndex: 0, content: step.text, partial: answer });
-				stream.push({ type: "done", reason: "stop", message: answer });
+/** Answer the next model request with the scripted step, logging the conversation's text. */
+const streamSimple = (requested: Model<Api>, context: TranscriptContext, _options?: SimpleStreamOptions) => {
+	const step = script[request] ?? { text: "done" };
+	appendFileSync(
+		log,
+		`${JSON.stringify({
+			step: request,
+			messages: context.messages.map(textOf),
+		})}\n`,
+	);
+	request += 1;
 
-				return;
-			}
+	const stream = createAssistantMessageEventStream();
 
-			const toolCall = {
-				type: "toolCall" as const,
-				id: `call_${String(request)}`,
-				name: step.tool,
-				arguments: step.arguments,
-			};
-
-			const answer = message(requested, { content: [toolCall], stopReason: "toolUse" });
+	queueMicrotask(() => {
+		if ("text" in step) {
+			const answer = message(requested, { content: [{ type: "text", text: step.text }] });
 			stream.push({ type: "start", partial: answer });
-			stream.push({ type: "toolcall_start", contentIndex: 0, partial: answer });
-			stream.push({ type: "toolcall_delta", contentIndex: 0, delta: JSON.stringify(step.arguments), partial: answer });
-			stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: answer });
-			stream.push({ type: "done", reason: "toolUse", message: answer });
-		});
+			stream.push({ type: "text_start", contentIndex: 0, partial: answer });
+			stream.push({ type: "text_delta", contentIndex: 0, delta: step.text, partial: answer });
+			stream.push({ type: "text_end", contentIndex: 0, content: step.text, partial: answer });
+			stream.push({ type: "done", reason: "stop", message: answer });
 
-		return stream;
-	};
+			return;
+		}
 
+		const toolCall = {
+			type: "toolCall" as const,
+			id: `call_${String(request)}`,
+			name: step.tool,
+			arguments: step.arguments,
+		};
+
+		const answer = message(requested, { content: [toolCall], stopReason: "toolUse" });
+		stream.push({ type: "start", partial: answer });
+		stream.push({ type: "toolcall_start", contentIndex: 0, partial: answer });
+		stream.push({ type: "toolcall_delta", contentIndex: 0, delta: JSON.stringify(step.arguments), partial: answer });
+		stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: answer });
+		stream.push({ type: "done", reason: "toolUse", message: answer });
+	});
+
+	return stream;
+};
+
+export default function flowsTestProvider(pi: ExtensionAPI): void {
 	pi.registerProvider("test", {
 		name: "Flows test provider",
 		api,

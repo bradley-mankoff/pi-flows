@@ -51,6 +51,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
 	AgentBeforeSettleEvent,
 	AgentBeforeSettleEventResult,
@@ -59,6 +60,7 @@ import type {
 	ExtensionContext,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
+import type { JsonObject, TextContent } from "@earendil-works/pi-ai";
 
 /**
  * What a checked node's prompt carries: the marker line README.md documents. The node and
@@ -95,25 +97,39 @@ const startTree = (cwd: string): string | undefined => {
 	return tree === "" ? undefined : tree;
 };
 
+/**
+ * The one boundary this file parses pi's untyped input at. JSON from a Run's prompt and
+ * the messages pi hands the handlers arrive untyped, so these guards turn them into named
+ * types here; everything below takes pi's own types or what these guards establish, and no
+ * typeof check or cast reads unparsed input anywhere else.
+ */
+
+/** Whether a parsed value is text. */
+export const isText = (value: unknown): value is string => typeof value === "string";
+
+/** Whether a parsed value is an object with named fields, so its fields can be read. */
+export const isJsonObject = (value: unknown): value is JsonObject =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether a message block carries text, in pi's own shape. */
+const isTextBlock = (part: unknown): part is TextContent => {
+	if (!isJsonObject(part)) {return false;}
+
+	return part.type === "text" && isText(part.text);
+};
+
 /** The text a message carries: what the marker is looked for in, and what the tests read. */
-export const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) {return "";}
+export const textOf = (message: AgentMessage): string => {
+	if (message === null || message === undefined) {return "";}
 
-	const { content } = message as { content?: unknown };
+	// The AgentMessage union's content stays unparsed here; the guards below narrow it.
+	const content: unknown = message.content;
 
-	if (typeof content === "string") {return content;}
+	if (isText(content)) {return content;}
 
 	if (!Array.isArray(content)) {return "";}
 
-	return content
-		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) {return [];}
-
-			const { type, text } = part as { type?: unknown; text?: unknown };
-
-			return type === "text" && typeof text === "string" ? [text] : [];
-		})
-		.join("\n");
+	return content.filter(isTextBlock).map((block) => block.text).join("\n");
 };
 
 /** The marker in a prompt or system prompt, when one is there. */
@@ -133,25 +149,17 @@ const markerIn = (text: string): Marker | undefined => {
 		return undefined;
 	}
 
-	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+	if (!isJsonObject(parsed)) {return undefined;}
 
-	const { node, flows, artifacts, check } = parsed as Partial<Record<keyof Marker, unknown>>;
+	const { node, flows, artifacts, check } = parsed;
 
-	if (
-		typeof node !== "string" ||
-		typeof flows !== "string" ||
-		typeof artifacts !== "string" ||
-		!isAbsolute(artifacts)
-	) {
-		return undefined;
-	}
+	if (!isText(node) || !isText(flows) || !isText(artifacts) || !isAbsolute(artifacts)) {return undefined;}
 
-	return {
-		node,
-		flows,
-		artifacts,
-		...(typeof check === "string" ? { check } : {}),
-	};
+	const marker: Marker = { node, flows, artifacts };
+
+	if (isText(check)) {marker.check = check;}
+
+	return marker;
 };
 
 /** The marker in a session's prompt: the system prompt first, then the conversation. */
@@ -200,6 +208,9 @@ const finalMessageOf = (event: AgentBeforeSettleEvent): string => {
 /** How a check's process ended: its exit code and output, or the error that kept it from running. */
 type CheckResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
+/** The bytes a child process's output chunks carried, as text. */
+const chunksText = (chunks: Array<Buffer>): string => Buffer.concat(chunks).toString("utf8");
+
 /** Run a script as a child process and wait for it without blocking this process's event loop. */
 const runScript = (script: string, args: Array<string>, cwd: string, env: NodeJS.ProcessEnv): Promise<CheckResult> =>
 	new Promise((resolve) => {
@@ -208,10 +219,9 @@ const runScript = (script: string, args: Array<string>, cwd: string, env: NodeJS
 		const child = spawn(script, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
 		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
 		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-		const text = (chunks: Array<Buffer>): string => Buffer.concat(chunks).toString("utf8");
 		// A spawn that fails emits error and may never emit close, so either one settles the wait.
-		child.once("error", (error) => resolve({ status: null, stdout: text(stdout), stderr: text(stderr), error }));
-		child.once("close", (status) => resolve({ status, stdout: text(stdout), stderr: text(stderr) }));
+		child.once("error", (error) => resolve({ status: null, stdout: chunksText(stdout), stderr: chunksText(stderr), error }));
+		child.once("close", (status) => resolve({ status, stdout: chunksText(stdout), stderr: chunksText(stderr) }));
 	});
 
 /** Run one check in the worktree; undefined when it passed, else the message to send back. */
@@ -252,7 +262,7 @@ const recordFailures = (marker: Marker, failures: Array<string>): void => {
 		const lines = failures.map((failure) => `${marker.node}: ${failure}`).join("\n");
 		appendFileSync(join(marker.artifacts, "flows-failed.txt"), `${lines}\n`);
 	} catch (error) {
-		console.error(`flows: cannot write the failed checks to ${marker.artifacts}: ${(error as Error).message}`);
+		console.error(`flows: cannot write the failed checks to ${marker.artifacts}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 };
 
@@ -284,7 +294,7 @@ const keepStartTree = (session: Session, marker: Marker): void => {
 		mkdirSync(marker.artifacts, { recursive: true });
 		writeFileSync(path, `${session.startTree}\n`);
 	} catch (error) {
-		console.error(`flows: cannot keep the node's start tree in ${marker.artifacts}: ${(error as Error).message}`);
+		console.error(`flows: cannot keep the node's start tree in ${marker.artifacts}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 };
 
