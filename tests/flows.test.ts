@@ -11,18 +11,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { textOf } from "../extensions/flows.ts";
+import { isJsonObject, isText, textOf } from "../extensions/flows.ts";
+import type { JsonRecord } from "../extensions/flows.ts";
 
 const root = join(import.meta.dirname, "..");
 const flowsExtension = join(root, "extensions", "flows.ts");
 const testProvider = join(root, "tests", "fixtures", "flows-test-provider.ts");
 const ticker = join(root, "tests", "fixtures", "flows-ticker.ts");
 
-type Step = { text: string } | { tool: string; arguments: Record<string, unknown> };
+type Step = { text: string } | { tool: string; arguments: JsonRecord };
 
 type Request = { step: number; messages: Array<string> };
 
-type SessionLine = { type: string; customType?: string; content?: string | Array<{ type: string; text?: string }> };
+type SessionBlock = { type: string; text?: string };
+
+type SessionLine = { type: string; customType?: string; content?: string | Array<SessionBlock> };
 
 type Workspace = {
 	dir: string;
@@ -93,12 +96,48 @@ const sessionFiles = (dir: string): Array<string> =>
 				.map((entry) => join(entry.parentPath, entry.name))
 		: [];
 
-const readJsonLines = <T>(path: string): Array<T> =>
+/** Whether a parsed value is a number. */
+const isNumber = (value: unknown): value is number => typeof value === "number";
+
+/** Whether a parsed log line is a provider request the tests read back. */
+const isRequest = (value: unknown): value is Request => {
+	if (!isJsonObject(value)) {return false;}
+
+	return isNumber(value.step) && Array.isArray(value.messages) && value.messages.every(isText);
+};
+
+/** Whether a parsed session block is a message block the tests read back. */
+const isSessionBlock = (value: unknown): value is SessionBlock => {
+	if (!isJsonObject(value) || !isText(value.type)) {return false;}
+
+	return value.text === undefined || isText(value.text);
+};
+
+/** Whether a parsed session line is a message entry the tests read back. */
+const isSessionLine = (value: unknown): value is SessionLine => {
+	if (!isJsonObject(value) || !isText(value.type)) {return false;}
+
+	if (value.customType !== undefined && !isText(value.customType)) {return false;}
+
+	const content = value.content;
+
+	return content === undefined || isText(content) || (Array.isArray(content) && content.every(isSessionBlock));
+};
+
+const readJsonLines = <T>(path: string, isItem: (value: unknown) => value is T): Array<T> =>
 	existsSync(path)
 		? readFileSync(path, "utf8")
 				.split("\n")
 				.filter(Boolean)
-				.map((line) => JSON.parse(line) as T)
+				.map((line) => {
+					const parsed: unknown = JSON.parse(line);
+
+					if (!isItem(parsed)) {
+						throw new Error(`unexpected line in ${path}: ${line}`);
+					}
+
+					return parsed;
+				})
 		: [];
 
 type Run = {
@@ -162,8 +201,8 @@ const runPi = (workspace: Workspace, prompt: string, steps: Array<Step>, extras:
 		status: result.status,
 		stdout: result.stdout,
 		stderr: result.stderr,
-		requests: readJsonLines<Request>(requestLog),
-		session: created[0] ? readJsonLines<SessionLine>(created[0]) : [],
+		requests: readJsonLines<Request>(requestLog, isRequest),
+		session: created[0] ? readJsonLines<SessionLine>(created[0], isSessionLine) : [],
 	};
 };
 
