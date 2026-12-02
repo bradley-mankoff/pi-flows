@@ -9,6 +9,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export default function ticker(_pi: ExtensionAPI): void {
 	const log = process.env.FLOWS_TICK_LOG;
-	if (!log) return;
+
+	if (!log) {return;}
+
 	setInterval(() => appendFileSync(log, "tick\n"), 50).unref();
 }

@@ -50,8 +50,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isAbsolute, join } from "node:path";
 import type {
 	AgentBeforeSettleEvent,
 	AgentBeforeSettleEventResult,
@@ -74,35 +73,44 @@ type Marker = {
 };
 
 /** One check from a node's flows file: its name and its arguments. */
-type Check = { name: string; args: string[] };
+type Check = { name: string; args: Array<string> };
 
 /** One session's state, kept apart by session id because a Run's nodes share this module. */
-type Session = { marker?: Marker; startTree?: string; checks?: Check[]; sendBacks: number };
+type Session = { marker?: Marker; startTree?: string; checks?: Array<Check>; sendBacks: number };
 
 const MAX_SEND_BACKS = 2;
 const sessions = new Map<string, Session>();
 
 /** The check scripts, in the package's checks/ folder beside extensions/. */
-const checksDir = (): string => join(dirname(fileURLToPath(import.meta.url)), "..", "checks");
+const checksDir = (): string => join(import.meta.dirname, "..", "checks");
 
 /** The worktree's git tree at a node's start; undefined when the folder is not a git checkout. */
 const startTree = (cwd: string): string | undefined => {
 	const result = spawnSync(join(checksDir(), "worktree-tree"), [], { cwd, encoding: "utf8" });
-	if (result.status !== 0) return undefined;
+
+	if (result.status !== 0) {return undefined;}
+
 	const tree = result.stdout.trim();
+
 	return tree === "" ? undefined : tree;
 };
 
 /** The text a message carries: what the marker is looked for in, and what the tests read. */
 export const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) return "";
+	if (typeof message !== "object" || message === null) {return "";}
+
 	const { content } = message as { content?: unknown };
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("\n");
@@ -114,15 +122,21 @@ const markerIn = (text: string): Marker | undefined => {
 		.split("\n")
 		.map((candidate) => candidate.trim())
 		.find((candidate) => candidate.startsWith("FLOWS "));
-	if (!line) return undefined;
+
+	if (!line) {return undefined;}
+
 	let parsed: unknown;
+
 	try {
 		parsed = JSON.parse(line.slice("FLOWS ".length));
 	} catch {
 		return undefined;
 	}
-	if (typeof parsed !== "object" || parsed === null) return undefined;
+
+	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+
 	const { node, flows, artifacts, check } = parsed as Partial<Record<keyof Marker, unknown>>;
+
 	if (
 		typeof node !== "string" ||
 		typeof flows !== "string" ||
@@ -131,6 +145,7 @@ const markerIn = (text: string): Marker | undefined => {
 	) {
 		return undefined;
 	}
+
 	return {
 		node,
 		flows,
@@ -142,24 +157,31 @@ const markerIn = (text: string): Marker | undefined => {
 /** The marker in a session's prompt: the system prompt first, then the conversation. */
 const markerOf = (ctx: ExtensionContext, event: AgentBeforeSettleEvent): Marker | undefined => {
 	const fromSystem = markerIn(ctx.getSystemPrompt());
-	if (fromSystem) return fromSystem;
+
+	if (fromSystem) {return fromSystem;}
+
 	for (const message of event.context.contextMessages) {
 		const found = markerIn(textOf(message));
-		if (found) return found;
+
+		if (found) {return found;}
 	}
+
 	return undefined;
 };
 
 /** The checks a node's flows file names, in order; no file means no checks. */
-const checksFor = (marker: Marker): Check[] => {
+const checksFor = (marker: Marker): Array<Check> => {
 	const path = join(marker.flows, marker.node);
-	if (!existsSync(path)) return [];
+
+	if (!existsSync(path)) {return [];}
+
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.map((line) => line.trim())
 		.filter((line) => line !== "")
 		.map((line) => {
 			const [name, ...args] = line.split(/\s+/);
+
 			return { name, args };
 		});
 };
@@ -168,8 +190,10 @@ const checksFor = (marker: Marker): Check[] => {
 const finalMessageOf = (event: AgentBeforeSettleEvent): string => {
 	for (let index = event.context.contextMessages.length - 1; index >= 0; index -= 1) {
 		const message = event.context.contextMessages[index];
-		if (message.role === "assistant") return textOf(message);
+
+		if (message.role === "assistant") {return textOf(message);}
 	}
+
 	return "";
 };
 
@@ -177,14 +201,14 @@ const finalMessageOf = (event: AgentBeforeSettleEvent): string => {
 type CheckResult = { status: number | null; stdout: string; stderr: string; error?: Error };
 
 /** Run a script as a child process and wait for it without blocking this process's event loop. */
-const runScript = (script: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<CheckResult> =>
+const runScript = (script: string, args: Array<string>, cwd: string, env: NodeJS.ProcessEnv): Promise<CheckResult> =>
 	new Promise((resolve) => {
-		const stdout: Buffer[] = [];
-		const stderr: Buffer[] = [];
+		const stdout: Array<Buffer> = [];
+		const stderr: Array<Buffer> = [];
 		const child = spawn(script, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
 		child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
 		child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-		const text = (chunks: Buffer[]): string => Buffer.concat(chunks).toString("utf8");
+		const text = (chunks: Array<Buffer>): string => Buffer.concat(chunks).toString("utf8");
 		// A spawn that fails emits error and may never emit close, so either one settles the wait.
 		child.once("error", (error) => resolve({ status: null, stdout: text(stdout), stderr: text(stderr), error }));
 		child.once("close", (status) => resolve({ status, stdout: text(stdout), stderr: text(stderr) }));
@@ -199,9 +223,11 @@ const runCheck = async (
 	finalMessageFile: string,
 ): Promise<string | undefined> => {
 	const script = join(checksDir(), check.name);
+
 	if (!existsSync(script)) {
 		return `flows: the check "${check.name}" is not in the checks folder.`;
 	}
+
 	const result = await runScript(script, check.args, cwd, {
 		...process.env,
 		ARTIFACTS_DIR: marker.artifacts,
@@ -209,14 +235,18 @@ const runCheck = async (
 		FLOWS_START_TREE: session.startTree ?? "",
 		FLOWS_FINAL_MESSAGE: finalMessageFile,
 	});
-	if (result.error) return `flows: cannot run "${check.name}": ${result.error.message}`;
-	if (result.status === 0) return undefined;
+
+	if (result.error) {return `flows: cannot run "${check.name}": ${result.error.message}`;}
+
+	if (result.status === 0) {return undefined;}
+
 	return result.stdout.trim() || result.stderr.trim() || `flows: the check "${check.name}" failed with exit code ${String(result.status)}.`;
 };
 
 /** Record the checks still failing when the agent may finish anyway. */
-const recordFailures = (marker: Marker, failures: string[]): void => {
-	if (failures.length === 0) return;
+const recordFailures = (marker: Marker, failures: Array<string>): void => {
+	if (failures.length === 0) {return;}
+
 	try {
 		mkdirSync(marker.artifacts, { recursive: true });
 		const lines = failures.map((failure) => `${marker.node}: ${failure}`).join("\n");
@@ -239,13 +269,18 @@ const newSession = (ctx: ExtensionContext): Session => ({ startTree: startTree(c
  */
 const keepStartTree = (session: Session, marker: Marker): void => {
 	const path = join(marker.artifacts, "flows-start-tree");
+
 	try {
 		const keptTree = existsSync(path) ? readFileSync(path, "utf8").trim() : "";
+
 		if (keptTree !== "") {
 			session.startTree = keptTree;
+
 			return;
 		}
-		if (session.startTree === undefined) return;
+
+		if (session.startTree === undefined) {return;}
+
 		mkdirSync(marker.artifacts, { recursive: true });
 		writeFileSync(path, `${session.startTree}\n`);
 	} catch (error) {
@@ -258,7 +293,8 @@ const keepStartTree = (session: Session, marker: Marker): void => {
  * the tree it opened on, or the one the Run's artifacts folder kept from an earlier attempt.
  */
 const rememberMarker = (session: Session, marker: Marker): void => {
-	if (session.marker) return;
+	if (session.marker) {return;}
+
 	session.marker = marker;
 	keepStartTree(session, marker);
 };
@@ -268,6 +304,7 @@ const sessionFor = (ctx: ExtensionContext): Session => {
 	const id = ctx.sessionManager.getSessionId();
 	const session = sessions.get(id) ?? newSession(ctx);
 	sessions.set(id, session);
+
 	return session;
 };
 
@@ -284,7 +321,8 @@ const onBeforeAgentStart = (event: BeforeAgentStartEvent, ctx: ExtensionContext)
 	const session = sessionFor(ctx);
 	const prompt = event.messageType === "user" ? event.prompt : textOf(event.message);
 	const marker = session.marker ?? markerIn(event.systemPrompt) ?? markerIn(prompt);
-	if (marker) rememberMarker(session, marker);
+
+	if (marker) {rememberMarker(session, marker);}
 };
 
 /**
@@ -297,33 +335,46 @@ const onBeforeSettle = async (
 	event: AgentBeforeSettleEvent,
 	ctx: ExtensionContext,
 ): Promise<AgentBeforeSettleEventResult | undefined> => {
-	if (event.outcome !== "completed") return undefined;
+	if (event.outcome !== "completed") {return undefined;}
+
 	const session = sessionFor(ctx);
 	const marker = session.marker ?? markerOf(ctx, event);
-	if (!marker) return undefined;
+
+	if (!marker) {return undefined;}
+
 	rememberMarker(session, marker);
 	session.checks ??= checksFor(marker);
-	if (session.checks.length === 0) return undefined;
+
+	if (session.checks.length === 0) {return undefined;}
+
 	const checks = session.checks;
 	const finalMessageDir = mkdtempSync(join(tmpdir(), "flows-final-"));
 	const finalMessageFile = join(finalMessageDir, "final-message");
-	const failures: string[] = [];
+	const failures: Array<string> = [];
+
 	try {
 		writeFileSync(finalMessageFile, finalMessageOf(event));
+
 		for (const check of checks) {
 			const failure = await runCheck(check, marker, session, ctx.cwd, finalMessageFile);
-			if (failure !== undefined) failures.push(failure);
+
+			if (failure !== undefined) {failures.push(failure);}
 		}
 	} finally {
 		rmSync(finalMessageDir, { recursive: true, force: true });
 	}
-	if (failures.length === 0) return undefined;
+
+	if (failures.length === 0) {return undefined;}
+
 	if (session.sendBacks >= MAX_SEND_BACKS) {
 		recordFailures(marker, failures);
+
 		return undefined;
 	}
+
 	session.sendBacks += 1;
 	const sendBackLine = `This is send-back ${String(session.sendBacks)} of ${String(MAX_SEND_BACKS)}; you may not finish until the checks pass.`;
+
 	return {
 		entries: [
 			{

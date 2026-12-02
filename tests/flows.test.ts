@@ -7,21 +7,22 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { textOf } from "../extensions/flows.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 const flowsExtension = join(root, "extensions", "flows.ts");
 const testProvider = join(root, "tests", "fixtures", "flows-test-provider.ts");
 const ticker = join(root, "tests", "fixtures", "flows-ticker.ts");
 
 type Step = { text: string } | { tool: string; arguments: Record<string, unknown> };
-type Request = { step: number; messages: string[] };
-type SessionLine = { type: string; customType?: string; content?: string | { type: string; text?: string }[] };
+
+type Request = { step: number; messages: Array<string> };
+
+type SessionLine = { type: string; customType?: string; content?: string | Array<{ type: string; text?: string }> };
 
 type Workspace = {
 	dir: string;
@@ -34,7 +35,7 @@ type Workspace = {
 };
 
 /** One temporary Mac, git repo, flows folder and Run artifacts folder. */
-const makeWorkspace = (checks: Record<string, string[]>): Workspace => {
+const makeWorkspace = (checks: Record<string, Array<string>>): Workspace => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-flows-"));
 	const home = join(dir, "home");
 	const agentDir = join(dir, "pi-agent");
@@ -46,11 +47,14 @@ const makeWorkspace = (checks: Record<string, string[]>): Workspace => {
 	mkdirSync(bin, { recursive: true });
 	mkdirSync(artifacts, { recursive: true });
 	mkdirSync(flows, { recursive: true });
-	for (const [node, lines] of Object.entries(checks)) writeFileSync(join(flows, node), `${lines.join("\n")}\n`);
+
+	for (const [node, lines] of Object.entries(checks)) {writeFileSync(join(flows, node), `${lines.join("\n")}\n`);}
+
 	execFileSync("git", ["init", "-q", repo]);
 	writeFileSync(join(repo, "README.md"), "the starting tree\n");
 	execFileSync("git", ["-C", repo, "add", "README.md"]);
 	execFileSync("git", ["-C", repo, "commit", "-qm", "start"]);
+
 	return { dir, home, agentDir, repo, flows, artifacts, bin };
 };
 
@@ -82,14 +86,14 @@ const markerFor = (workspace: Workspace, node: string, fields: MarkerFields = {}
 		...fields,
 	})}`;
 
-const sessionFiles = (dir: string): string[] =>
+const sessionFiles = (dir: string): Array<string> =>
 	existsSync(dir)
 		? readdirSync(dir, { recursive: true, withFileTypes: true })
 				.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
 				.map((entry) => join(entry.parentPath, entry.name))
 		: [];
 
-const readJsonLines = <T>(path: string): T[] =>
+const readJsonLines = <T>(path: string): Array<T> =>
 	existsSync(path)
 		? readFileSync(path, "utf8")
 				.split("\n")
@@ -101,22 +105,23 @@ type Run = {
 	status: number | null;
 	stdout: string;
 	stderr: string;
-	requests: Request[];
-	session: SessionLine[];
+	requests: Array<Request>;
+	session: Array<SessionLine>;
 };
 
 /** The messages the extension sent back into the session, in order. */
-const sentBacksOf = (run: Run): SessionLine[] => run.session.filter((entry) => entry.type === "custom_message");
+const sentBacksOf = (run: Run): Array<SessionLine> => run.session.filter((entry) => entry.type === "custom_message");
 
 /** Extra extensions and environment one test loads beside the provider and Flows. */
-type Extras = { extensions?: string[]; env?: Record<string, string> };
+type Extras = { extensions?: Array<string>; env?: Record<string, string> };
 
-const runPi = (workspace: Workspace, prompt: string, steps: Step[], extras: Extras = {}): Run => {
+const runPi = (workspace: Workspace, prompt: string, steps: Array<Step>, extras: Extras = {}): Run => {
 	const requestLog = join(workspace.dir, "requests.jsonl");
 	const script = join(workspace.dir, "script.json");
 	const sessionsBefore = new Set(sessionFiles(join(workspace.agentDir, "sessions")));
 	writeFileSync(script, JSON.stringify(steps));
 	writeFileSync(requestLog, "");
+
 	const result = spawnSync(
 		"pi",
 		[
@@ -150,7 +155,9 @@ const runPi = (workspace: Workspace, prompt: string, steps: Step[], extras: Extr
 			},
 		},
 	);
+
 	const created = sessionFiles(join(workspace.agentDir, "sessions")).filter((path) => !sessionsBefore.has(path));
+
 	return {
 		status: result.status,
 		stdout: result.stdout,
@@ -177,11 +184,13 @@ const commitFile = (repo: string, name: string, text: string, message: string): 
 
 test("a failing check sends the agent back with the check's message, and a later turn that changes a file lets it finish", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [
 			{ text: "done" },
-			{ tool: "bash", arguments: { command: "printf 'work\\n' > work.txt" } },
+			{ tool: "bash", arguments: { command: String.raw`printf 'work\n' > work.txt` } },
 		]);
+
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		assert.equal(run.requests.length, 3);
 		const sentBack = sentBacksOf(run);
@@ -195,6 +204,7 @@ test("a failing check sends the agent back with the check's message, and a later
 
 test("after two send-backs the agent may finish, and the failed checks are written to the Run's artifacts folder", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [{ text: "done" }]);
 		assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -212,6 +222,7 @@ test("after two send-backs the agent may finish, and the failed checks are writt
 
 test("each send-back starts by naming which send-back it is of two, before the failures", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [{ text: "done" }]);
 		assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -226,6 +237,7 @@ test("each send-back starts by naming which send-back it is of two, before the f
 
 test("a marker with neither the bead nor the check field still runs the node's checks", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const marker = markerFor(workspace, "work");
 		const run = runPi(workspace, `${marker}\nDo the work.`, [{ text: "done" }]);
@@ -238,6 +250,7 @@ test("a marker with neither the bead nor the check field still runs the node's c
 
 test("a marker carrying the bead field the Factory still writes runs the node's checks", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const marker = markerFor(workspace, "work", { bead: "pi-flows-1" });
 		const run = runPi(workspace, `${marker}\nDo the work.`, [{ text: "done" }]);
@@ -250,6 +263,7 @@ test("a marker carrying the bead field the Factory still writes runs the node's 
 
 test("a session whose prompt carries no node marker is left alone", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const run = runPi(workspace, "Do the work without a Flows marker.", [{ text: "done" }]);
 		assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -263,6 +277,7 @@ test("a session whose prompt carries no node marker is left alone", () => {
 
 test("a flows file naming used-tool sends the agent back saying the package has no such check", () => {
 	const workspace = makeWorkspace({ work: ["used-tool bash"] });
+
 	try {
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [{ text: "done" }]);
 		assert.equal(run.status, 0, run.stderr || run.stdout);
@@ -277,12 +292,15 @@ test("a flows file naming used-tool sends the agent back saying the package has 
 
 test("a final message whose account marks a criterion unmet is sent back with that line", () => {
 	const workspace = makeWorkspace({ work: ["closing-account"] });
+
 	try {
 		const unmet = "- unmet: the commit is made — nothing is committed yet.";
+
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [
 			{ text: `Acceptance criteria:\n- met: the tests pass — scripts/check passed.\n${unmet}` },
 			{ text: "Acceptance criteria:\n- met: the tests pass — scripts/check passed.\n- met: the commit is made — 1234abc." },
 		]);
+
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		assert.equal(run.requests.length, 2);
 		const sentBack = sentBacksOf(run);
@@ -297,10 +315,12 @@ test("a final message whose account marks a criterion unmet is sent back with th
 
 test("a file changed in the agent's first turn counts, because the start tree is taken when the node starts", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [
-			{ tool: "bash", arguments: { command: "printf 'work\\n' > work.txt" } },
+			{ tool: "bash", arguments: { command: String.raw`printf 'work\n' > work.txt` } },
 		]);
+
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		assert.equal(run.requests.length, 2);
 		assert.deepEqual(sentBacksOf(run), []);
@@ -311,6 +331,7 @@ test("a file changed in the agent's first turn counts, because the start tree is
 
 test("a node's start tree is kept in its Run's artifacts folder, so an attempt after the work's commit still passes changed-files", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		const startTreeFile = join(workspace.artifacts, "flows-start-tree");
 		const baseTree = treeOf(workspace.repo);
@@ -327,9 +348,11 @@ test("a node's start tree is kept in its Run's artifacts folder, so an attempt a
 		assert.equal(readFileSync(startTreeFile, "utf8").trim(), baseTree);
 
 		const otherArtifacts = join(workspace.dir, "other-artifacts");
+
 		const control = runPi(workspace, `${markerFor(workspace, "work", { artifacts: otherArtifacts })}\nDo the work, again.`, [
 			{ text: "done" },
 		]);
+
 		assert.equal(control.status, 0, control.stderr || control.stdout);
 		assert.equal(control.requests.length, 3);
 		const sentBack = sentBacksOf(control);
@@ -342,10 +365,12 @@ test("a node's start tree is kept in its Run's artifacts folder, so an attempt a
 
 test("the marker's check field is the command check-passes runs", () => {
 	const workspace = makeWorkspace({ work: ["check-passes", "changed-files"] });
+
 	try {
-		const run = runPi(workspace, `${markerFor(workspace, "work", { check: "printf 'work\\n' > work.txt" })}\nDo the work.`, [
+		const run = runPi(workspace, `${markerFor(workspace, "work", { check: String.raw`printf 'work\n' > work.txt` })}\nDo the work.`, [
 			{ text: "done" },
 		]);
+
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		assert.equal(run.requests.length, 1);
 		assert.deepEqual(sentBacksOf(run), []);
@@ -357,16 +382,19 @@ test("the marker's check field is the command check-passes runs", () => {
 
 test("pi's event loop keeps running while a check runs, so the rest of the process is not frozen", () => {
 	const workspace = makeWorkspace({ work: ["check-passes"] });
+
 	try {
 		const ticks = join(workspace.dir, "ticks");
 		const during = join(workspace.dir, "ticks-during-check");
 		writeFileSync(ticks, "");
 		// The check counts the ticker's lines as it starts and again 1.5 seconds later.
 		const check = `a=$(wc -l < '${ticks}'); sleep 1.5; b=$(wc -l < '${ticks}'); echo $((b - a)) > '${during}'`;
+
 		const run = runPi(workspace, `${markerFor(workspace, "work", { check })}\nDo the work.`, [{ text: "done" }], {
 			extensions: [ticker],
 			env: { FLOWS_TICK_LOG: ticks },
 		});
+
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		assert.deepEqual(sentBacksOf(run), []);
 		// 1.5 seconds at one tick per 50 ms is 30 ticks; a blocked loop gives 0.
@@ -379,6 +407,7 @@ test("pi's event loop keeps running while a check runs, so the rest of the proce
 
 test("a marker whose artifacts folder is the placeholder ... is not a marker, so the session is left alone", () => {
 	const workspace = makeWorkspace({ work: ["check-passes"] });
+
 	try {
 		mkdirSync(join(workspace.repo, "..."));
 		const placeholder = markerFor(workspace, "work", { artifacts: "...", check: "exit 1" });
@@ -394,6 +423,7 @@ test("a marker whose artifacts folder is the placeholder ... is not a marker, so
 
 test("a Bead's design field does not change a node's checks: they come only from its flows file", () => {
 	const workspace = makeWorkspace({ work: ["changed-files"] });
+
 	try {
 		writeBead(workspace, "### Checks for work\nno-changes\n");
 		const run = runPi(workspace, `${markerFor(workspace, "work")}\nDo the work.`, [{ text: "done" }]);
