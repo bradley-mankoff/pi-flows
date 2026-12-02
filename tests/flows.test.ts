@@ -106,6 +106,13 @@ const isRequest = (value: unknown): value is Request => {
 	return isNumber(value.step) && Array.isArray(value.messages) && value.messages.every(isText);
 };
 
+/** Whether a parsed session block is a message block the tests read back. */
+const isSessionBlock = (value: unknown): value is SessionBlock => {
+	if (!isJsonObject(value) || !isText(value.type)) {return false;}
+
+	return value.text === undefined || isText(value.text);
+};
+
 /** Whether a parsed session line is a message entry the tests read back. */
 const isSessionLine = (value: unknown): value is SessionLine => {
 	if (!isJsonObject(value) || !isText(value.type)) {return false;}
@@ -115,13 +122,6 @@ const isSessionLine = (value: unknown): value is SessionLine => {
 	const content = value.content;
 
 	return content === undefined || isText(content) || (Array.isArray(content) && content.every(isSessionBlock));
-};
-
-/** Whether a parsed session block is a message block the tests read back. */
-const isSessionBlock = (value: unknown): value is SessionBlock => {
-	if (!isJsonObject(value) || !isText(value.type)) {return false;}
-
-	return value.text === undefined || isText(value.text);
 };
 
 const readJsonLines = <T>(path: string, isItem: (value: unknown) => value is T): Array<T> =>
