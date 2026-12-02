@@ -10,6 +10,8 @@ import { defineConfig } from "oxlint";
 export default defineConfig({
   extends: [cloudflare],
   env: cloudflare.env,
+  // Node strips types without checking them, so the lint must report compiler errors too.
+  options: { typeCheck: true },
   ignorePatterns: [
     ...cloudflare.ignorePatterns,
     // Agent tooling and Beads' own hooks and data are not pi-flows source.
