@@ -51,7 +51,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
 	AgentBeforeSettleEvent,
 	AgentBeforeSettleEventResult,
@@ -60,7 +59,6 @@ import type {
 	ExtensionContext,
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { JsonObject, TextContent } from "@earendil-works/pi-ai";
 
 /**
  * What a checked node's prompt carries: the marker line README.md documents. The node and
@@ -99,30 +97,51 @@ const startTree = (cwd: string): string | undefined => {
 
 /**
  * The one boundary this file parses pi's untyped input at. JSON from a Run's prompt and
- * the messages pi hands the handlers arrive untyped, so these guards turn them into named
- * types here; everything below takes pi's own types or what these guards establish, and no
- * typeof check or cast reads unparsed input anywhere else.
+ * the messages pi hands the handlers arrive without a typed contract, so these guards turn
+ * them into named types here; everything below takes what these guards establish, and no
+ * typeof check or cast reads unparsed input anywhere else. The local JSON and message types
+ * below stand in for pi's own AgentMessage, TextContent and JsonObject, which
+ * @earendil-works/pi-coding-agent does not re-export and package.json does not declare:
+ * keeping the boundary local avoids importing the sibling pi-ai and pi-agent-core packages
+ * for types alone.
  */
+
+/** JSON this boundary parses: the marker line and the logs the tests read back. */
+export type JsonValue = null | boolean | number | string | ReadonlyArray<JsonValue> | JsonRecord;
+
+export type JsonRecord = { [key: string]: JsonValue };
+
+/** A pi message as textOf reads it: its role fixes it, its content stays unparsed. */
+type PiMessageInput = { readonly role: string; readonly content?: unknown };
+
+/** A session line as textOf reads it: its type fixes it, its content stays unparsed. */
+type TestSessionInput = { readonly type: string; readonly content?: unknown; readonly customType?: unknown };
+
+/** What textOf reads: pi's messages and the session lines the tests read back, still unparsed. */
+export type MessageInput = PiMessageInput | TestSessionInput | null | undefined;
 
 /** Whether a parsed value is text. */
 export const isText = (value: unknown): value is string => typeof value === "string";
 
 /** Whether a parsed value is an object with named fields, so its fields can be read. */
-export const isJsonObject = (value: unknown): value is JsonObject =>
+export const isJsonObject = (value: unknown): value is JsonRecord =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Whether a message block carries text, in pi's own shape. */
-const isTextBlock = (part: unknown): part is TextContent => {
+/** Whether a message block carries text. */
+type TextBlock = { readonly type: "text"; readonly text: string };
+
+const isTextBlock = (part: unknown): part is TextBlock => {
 	if (!isJsonObject(part)) {return false;}
 
 	return part.type === "text" && isText(part.text);
 };
 
 /** The text a message carries: what the marker is looked for in, and what the tests read. */
-export const textOf = (message: AgentMessage): string => {
+export const textOf = (message: MessageInput): string => {
 	if (message === null || message === undefined) {return "";}
 
-	// The AgentMessage union's content stays unparsed here; the guards below narrow it.
+	if (!("content" in message)) {return "";}
+
 	const content: unknown = message.content;
 
 	if (isText(content)) {return content;}

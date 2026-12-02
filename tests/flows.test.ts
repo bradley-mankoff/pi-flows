@@ -11,15 +11,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { JsonObject } from "@earendil-works/pi-ai";
 import { isJsonObject, isText, textOf } from "../extensions/flows.ts";
+import type { JsonRecord } from "../extensions/flows.ts";
 
 const root = join(import.meta.dirname, "..");
 const flowsExtension = join(root, "extensions", "flows.ts");
 const testProvider = join(root, "tests", "fixtures", "flows-test-provider.ts");
 const ticker = join(root, "tests", "fixtures", "flows-ticker.ts");
 
-type Step = { text: string } | { tool: string; arguments: JsonObject };
+type Step = { text: string } | { tool: string; arguments: JsonRecord };
 
 type Request = { step: number; messages: Array<string> };
 
@@ -129,10 +129,14 @@ const readJsonLines = <T>(path: string, isItem: (value: unknown) => value is T):
 		? readFileSync(path, "utf8")
 				.split("\n")
 				.filter(Boolean)
-				.flatMap((line): Array<T> => {
+				.map((line) => {
 					const parsed: unknown = JSON.parse(line);
 
-					return isItem(parsed) ? [parsed] : [];
+					if (!isItem(parsed)) {
+						throw new Error(`unexpected line in ${path}: ${line}`);
+					}
+
+					return parsed;
 				})
 		: [];
 

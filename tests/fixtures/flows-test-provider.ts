@@ -13,15 +13,21 @@
  * the conversation it was sent, so a test can see that the check's message came back.
  */
 import { appendFileSync, readFileSync } from "node:fs";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ProviderConfig } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { Api, AssistantMessage, JsonObject, Model, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { isJsonObject, isText, textOf } from "../../extensions/flows.ts";
+import type { JsonRecord } from "../../extensions/flows.ts";
 
 const api = "flows-test";
 const log = process.env.FLOWS_TEST_LOG ?? "/dev/null";
 
-type Step = { text: string } | { tool: string; arguments: JsonObject };
+/** A scripted provider step, with tool arguments kept as the boundary's JSON record. */
+type Step = { text: string } | { tool: string; arguments: JsonRecord };
+
+/** The provider's stream function, taken from pi-coding-agent so no pi-ai type import is needed. */
+type TestStreamSimple = NonNullable<ProviderConfig["streamSimple"]>;
+
+type TestModel = Parameters<TestStreamSimple>[0];
 
 /** Whether a parsed script entry is a step the provider can answer with. */
 const isStep = (value: unknown): value is Step => {
@@ -41,11 +47,21 @@ const script: Array<Step> = (() => {
 
 	try {
 		parsed = JSON.parse(readFileSync(path, "utf8"));
-	} catch {
-		return [];
+	} catch (error) {
+		throw new Error(`flows-test-provider: cannot parse the script ${path}`, { cause: error });
 	}
 
-	return Array.isArray(parsed) ? parsed.filter(isStep) : [];
+	if (!Array.isArray(parsed)) {
+		throw new Error(`flows-test-provider: the script ${path} is not an array`);
+	}
+
+	return parsed.map((entry, index: number) => {
+		if (!isStep(entry)) {
+			throw new Error(`flows-test-provider: the script ${path} entry ${String(index)} is not a step`);
+		}
+
+		return entry;
+	});
 })();
 
 let request = 0;
@@ -61,9 +77,15 @@ const model = (id: string) => ({
 	maxTokens: 4096,
 });
 
-const message = (requested: Model<Api>, rest: Partial<AssistantMessage>): AssistantMessage => ({
-	role: "assistant",
-	content: [],
+/** The content blocks this scripted provider answers with. */
+type TestContent = { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: JsonRecord };
+
+/** The message fields this scripted provider varies per step. */
+type TestMessageRest = { content?: Array<TestContent>; stopReason?: "stop" | "toolUse" };
+
+const message = (requested: TestModel, rest: TestMessageRest) => ({
+	role: "assistant" as const,
+	content: new Array<TestContent>(),
 	api: requested.api,
 	provider: requested.provider,
 	model: requested.id,
@@ -75,13 +97,13 @@ const message = (requested: Model<Api>, rest: Partial<AssistantMessage>): Assist
 		totalTokens: 2,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	},
-	stopReason: "stop",
+	stopReason: "stop" as const,
 	timestamp: Date.now(),
 	...rest,
 });
 
 /** Answer the next model request with the scripted step, logging the conversation's text. */
-const streamSimple = (requested: Model<Api>, context: TranscriptContext, _options?: SimpleStreamOptions) => {
+const streamSimple: TestStreamSimple = (requested, context, _options) => {
 	const step = script[request] ?? { text: "done" };
 	appendFileSync(
 		log,
