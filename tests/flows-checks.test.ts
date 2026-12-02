@@ -9,26 +9,27 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-const checks = join(dirname(fileURLToPath(import.meta.url)), "..", "checks");
+const checks = join(import.meta.dirname, "..", "checks");
 
 type Result = { status: number | null; stdout: string; stderr: string };
 
-const runCheck = (name: string, args: string[], cwd: string, env: Record<string, string> = {}): Result => {
+const runCheck = (name: string, args: Array<string>, cwd: string, env: Record<string, string> = {}): Result => {
 	const result = spawnSync(join(checks, name), args, {
 		cwd,
 		encoding: "utf8",
 		env: { ...process.env, ...env },
 	});
+
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 };
 
 /** A fresh temporary folder, removed when the body returns, so a test leaves nothing behind. */
 const inTempDir = (body: (dir: string) => void): void => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-flows-check-"));
+
 	try {
 		body(dir);
 	} finally {
@@ -42,6 +43,7 @@ const makeRepo = (dir: string): string => {
 	writeFileSync(join(dir, "README.md"), "the starting tree\n");
 	execFileSync("git", ["-C", dir, "add", "README.md"]);
 	execFileSync("git", ["-C", dir, "commit", "-qm", "start"]);
+
 	return execFileSync("git", ["-C", dir, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
 };
 
@@ -94,7 +96,7 @@ test("file-exists passes when the named file is there and fails naming the path 
 
 test("check-passes passes when the command in FLOWS_CHECK exits 0", () => {
 	inTempDir((dir) => {
-		assert.equal(runCheck("check-passes", [], dir, { FLOWS_CHECK: "printf 'the check passed\\n'" }).status, 0);
+		assert.equal(runCheck("check-passes", [], dir, { FLOWS_CHECK: String.raw`printf 'the check passed\n'` }).status, 0);
 	});
 });
 
@@ -111,7 +113,7 @@ test("check-passes says the Workflow names no check command when FLOWS_CHECK is 
 
 test("check-passes prints a failing check's output and the instruction for fixing it", () => {
 	inTempDir((dir) => {
-		const failed = runCheck("check-passes", [], dir, { FLOWS_CHECK: "printf 'first line\\nthe failing line\\n'; exit 3" });
+		const failed = runCheck("check-passes", [], dir, { FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3` });
 		assert.equal(failed.status, 1);
 		assert.equal(
 			failed.stdout,
@@ -130,6 +132,7 @@ test("check-passes prints a failing check's output and the instruction for fixin
 const writeFinalMessage = (dir: string, text: string): string => {
 	const path = join(dir, "final-message");
 	writeFileSync(path, text);
+
 	return path;
 };
 
@@ -139,6 +142,7 @@ test("closing-account without an account ends by asking for the account in the s
 			dir,
 			"I added the helper and its test. Some work remains: the commit is not made.\n",
 		);
+
 		const result = runCheck("closing-account", [], dir, { FLOWS_FINAL_MESSAGE: finalMessage });
 		assert.equal(result.status, 1);
 		assert.equal(
@@ -158,6 +162,7 @@ test("closing-account names an unmet line and ends with the instruction to do th
 				"- unmet: the extension sends the agent back — the check has not run in a session yet.",
 			].join("\n"),
 		);
+
 		const result = runCheck("closing-account", [], dir, { FLOWS_FINAL_MESSAGE: finalMessage });
 		assert.equal(result.status, 1);
 		assert.equal(
@@ -186,6 +191,7 @@ test("closing-account passes when every line of the account is marked met", () =
 				"- met: a session is sent back with the unmet line — tests/flows.test.ts covers it.",
 			].join("\n"),
 		);
+
 		const result = runCheck("closing-account", [], dir, { FLOWS_FINAL_MESSAGE: finalMessage });
 		assert.equal(result.status, 0, result.stdout);
 	});

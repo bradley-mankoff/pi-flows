@@ -21,22 +21,23 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 
 /** Folders that hold no file this repo ships: git's own, the Beads database, installed modules. */
 const skippedFolders = new Set([".git", ".beads", "node_modules"]);
 
 /** Every file under a folder, skipping the folders above, in one order whatever the disk says. */
-const files = (folder: string): string[] =>
+const files = (folder: string): Array<string> =>
 	readdirSync(folder, { withFileTypes: true })
 		.sort((a, b) => a.name.localeCompare(b.name))
 		.flatMap((entry) => {
-			if (skippedFolders.has(entry.name)) return [];
+			if (skippedFolders.has(entry.name)) {return [];}
+
 			const path = join(folder, entry.name);
+
 			return entry.isDirectory() ? files(path) : [path];
 		});
 
@@ -48,25 +49,33 @@ const files = (folder: string): string[] =>
 const markerLine = (text: string): number | undefined => {
 	const lines = text.split("\n");
 	const index = lines.findIndex((line) => line.trim().startsWith("FLOWS "));
-	if (index === -1) return undefined;
+
+	if (index === -1) {return undefined;}
+
 	let parsed: unknown;
+
 	try {
 		parsed = JSON.parse(lines[index].trim().slice("FLOWS ".length));
 	} catch {
 		return undefined;
 	}
-	if (typeof parsed !== "object" || parsed === null) return undefined;
+
+	if (typeof parsed !== "object" || parsed === null) {return undefined;}
+
 	const { node, flows, artifacts } = parsed as Record<string, unknown>;
+
 	if (typeof node !== "string" || typeof flows !== "string" || typeof artifacts !== "string") {
 		return undefined;
 	}
+
 	return isAbsolute(artifacts) ? index + 1 : undefined;
 };
 
 /** Each file the package would read a marker in, as `<file>:<line>` relative to the folder. */
-const markerLines = (folder: string): string[] =>
+const markerLines = (folder: string): Array<string> =>
 	files(folder).flatMap((path) => {
 		const line = markerLine(readFileSync(path, "utf8"));
+
 		return line === undefined ? [] : [`${relative(folder, path)}:${line}`];
 	});
 
@@ -76,6 +85,7 @@ test("no file this repo ships carries a line pi-flows would take for a node's ma
 
 test("the scan takes a real marker, so the empty scan above is a pass and not a rule that matches nothing", () => {
 	const folder = mkdtempSync(join(tmpdir(), "pi-flows-marker-"));
+
 	try {
 		// The shape a Run's prompt carries: a node and folders a Run created, the artifacts
 		// folder absolute.

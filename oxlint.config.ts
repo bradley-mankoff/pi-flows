@@ -21,10 +21,22 @@ export default defineConfig({
   jsPlugins: [{ name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" }],
   rules: {
     "anti-slop/no-module-mocking": "error",
-    "anti-slop/no-runtime-typeof": "error",
+    // pi-flows has no runtime dependencies and so no schema library; typeof belongs inside type guards that parse pi's untyped input at one boundary.
+    "anti-slop/no-runtime-typeof": ["error", { "allowInTypeGuards": true }],
     "anti-slop/no-shape-in-symbol-names": "error",
     "anti-slop/no-unknown-parameters": "error",
     "anti-slop/require-readable-spacing": "error",
     "anti-slop/require-safety-comment-for-type-assertion": "error",
+    // stderr is the only channel left when Flows cannot write to a Run's artifacts folder (the two console.error calls in extensions/flows.ts).
+    "no-console": ["error", { "allow": ["error"] }],
   },
+  overrides: [
+    {
+      // node:test runs and reports each top-level test() itself, so the promise it returns needs no await.
+      files: ["tests/**/*.test.ts"],
+      rules: {
+        "typescript/no-floating-promises": "off",
+      },
+    },
+  ],
 });
