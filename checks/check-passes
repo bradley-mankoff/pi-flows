@@ -1,17 +1,134 @@
 #!/bin/sh
 # check-passes: runs the project's check command, FLOWS_CHECK, in the worktree and passes
-# when it exits 0. The Flows extension sets FLOWS_CHECK from the marker's check field. On
-# failure it prints the last lines of the check's output and a line saying what to do next,
-# so the agent is sent back with what broke and how to fix it.
+# when it exits 0. The Flows extension sets FLOWS_CHECK from the marker's check field.
+#
+# Every run writes the check's combined standard output and standard error to a file in
+# the Run's artifacts folder (ARTIFACTS_DIR) that mktemp creates for that run alone:
+# check-passes-<tree>-<fingerprint>-<unique>, where <tree> is the git tree
+# checks/worktree-tree prints for the worktree as it stands when the check starts,
+# <fingerprint> is the hex SHA-256 of the exact command's bytes, and <unique> is the
+# random suffix mktemp puts in place of the XXXXXX in its template. Because mktemp
+# creates the file when the run writes it, no two runs share a file: not runs on
+# different files or with different commands, not the same command run again on the
+# same tree after a failure, and not two runs of one Run at the same time, so a later
+# run cannot overwrite the output an earlier run's record line points to. When that
+# tree cannot be read, the file is check-passes-<unique>; when no SHA-256 tool can
+# fingerprint the command, it is check-passes-<tree>-<unique>, still created for that
+# run alone. On failure it
+# prints the last 40 lines of the output, then the output file's absolute path, then a line
+# saying what to do next, so the agent is sent back with what broke and how to fix it. When
+# ARTIFACTS_DIR is empty or cannot be written, no file is written and the failure message
+# is the last 40 lines and the instruction only, as before.
+#
+# Every run that read a tree and wrote its output also adds one line to the record of runs,
+# check-passes-runs.txt, in the same folder: the tree, a fingerprint of the exact command
+# (the hex SHA-256 of its bytes, with no trailing newline added), whether it passed, and
+# the output file's absolute path, separated by one space, the path rest of the line.
+# Before running, a passing line with the same tree and fingerprint passes at once, with
+# no output, so a send-back from another check does not run the same check on the same
+# files again; a failure always runs again. This script is the record's only writer.
+# When the folder is not a git checkout, worktree-tree fails, no SHA-256 tool can
+# fingerprint the command, or the record cannot be read or written, the check runs as
+# before and no line is trusted or needed.
 set -eu
 if [ -z "${FLOWS_CHECK:-}" ]; then
 	printf '%s\n' 'check-passes: FLOWS_CHECK is not set, so the Workflow names no check command; say in the final message that the check command is missing.'
 	exit 1
 fi
-if out=$(sh -c "$FLOWS_CHECK" 2>&1); then
+
+# The output file and the record, when the artifacts folder can be written. Its folder is
+# made absolute first, so the failure message names a path the agent can open from anywhere.
+output_file=""
+output_prefix=""
+record_file=""
+tree=""
+fingerprint=""
+artifacts_dir=${ARTIFACTS_DIR:-}
+if [ -n "$artifacts_dir" ]; then
+	case $artifacts_dir in
+	/*) ;;
+	*) artifacts_dir=$PWD/$artifacts_dir ;;
+	esac
+
+	if mkdir -p "$artifacts_dir" 2>/dev/null; then
+		tree=$("$(dirname "$0")/worktree-tree" 2>/dev/null) || tree=""
+
+		# A fingerprint of the exact command, when there is a tree to record it against. No
+		# SHA-256 tool means no fingerprint, no record line, and no skip: the check just runs.
+		if [ -n "$tree" ]; then
+			if command -v sha256sum >/dev/null 2>&1; then
+				fingerprint=$(printf '%s' "$FLOWS_CHECK" | sha256sum | cut -d' ' -f1) || fingerprint=""
+			elif command -v shasum >/dev/null 2>&1; then
+				fingerprint=$(printf '%s' "$FLOWS_CHECK" | shasum -a 256 | cut -d' ' -f1) || fingerprint=""
+			fi
+		fi
+
+		# The output file's prefix carries the tree and, when there is one, the
+		# fingerprint, for whoever reads the folder. The file itself is not created
+		# here: a run that passes at once on a recorded pass must leave no empty
+		# file behind, so mktemp creates it below, once this run really writes.
+		if [ -n "$tree" ] && [ -n "$fingerprint" ]; then
+			output_prefix=$artifacts_dir/check-passes-$tree-$fingerprint-
+		elif [ -n "$tree" ]; then
+			output_prefix=$artifacts_dir/check-passes-$tree-
+		else
+			output_prefix=$artifacts_dir/check-passes-
+		fi
+		record_file=$artifacts_dir/check-passes-runs.txt
+	fi
+fi
+
+# A pass already recorded on this tree with this command passes at once, with no output,
+# and the check does not run. Only a regular, readable record is trusted; anything else
+# (a missing record, a folder named like it, an unreadable file) falls through and runs.
+if [ -n "$tree" ] && [ -n "$fingerprint" ] && [ -f "$record_file" ] && [ -r "$record_file" ]; then
+	while IFS= read -r recorded_line || [ -n "$recorded_line" ]; do
+		case $recorded_line in
+		"$tree $fingerprint passed "*)
+			exit 0
+			;;
+		esac
+	done <"$record_file"
+fi
+
+# The check runs into a temporary file, so its whole output reaches the output file
+# unchanged and its last 40 lines can still be shown on failure.
+temporary_output=$(mktemp "${TMPDIR:-/tmp}/flows-check-passes.XXXXXX") || exit 1
+trap 'rm -f "$temporary_output"' EXIT
+status=0
+sh -c "$FLOWS_CHECK" >"$temporary_output" 2>&1 || status=$?
+
+# mktemp creates this run's own output file, so the copy below can never overwrite the
+# output an earlier run's record line points to, whenever or however often the same
+# command runs again on the same tree. A folder that cannot be created in leaves no
+# file to name, and the run stands as it ran into its temporary file alone.
+if [ -n "$output_prefix" ]; then
+	output_file=$(mktemp "${output_prefix}XXXXXX" 2>/dev/null) || output_file=""
+	if [ -n "$output_file" ] && ! { cat "$temporary_output" >"$output_file"; } 2>/dev/null; then
+		rm -f "$output_file" 2>/dev/null || true
+		output_file=""
+	fi
+fi
+
+# One line in the record for this run, when it read a tree and wrote its output, so every
+# line holds a real tree, fingerprint, result and output path. A record that cannot be
+# written never changes the result: the line is dropped and the run stands as it ran.
+if [ -n "$output_file" ] && [ -n "$tree" ] && [ -n "$fingerprint" ]; then
+	if [ "$status" -eq 0 ]; then
+		recorded_result=passed
+	else
+		recorded_result=failed
+	fi
+	{ printf '%s %s %s %s\n' "$tree" "$fingerprint" "$recorded_result" "$output_file"; } 2>/dev/null >>"$record_file" || true
+fi
+
+if [ "$status" -eq 0 ]; then
 	exit 0
 fi
-printf "check-passes: the project's check failed:\n%s\n%s\n" \
-	"$(printf '%s\n' "$out" | tail -40)" \
-	'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.'
+
+printf "check-passes: the project's check failed:\n%s\n" "$(tail -40 "$temporary_output")"
+if [ -n "$output_file" ]; then
+	printf 'The whole output of the check is in %s; read it to find the failure.\n' "$output_file"
+fi
+printf '%s\n' 'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.'
 exit 1
