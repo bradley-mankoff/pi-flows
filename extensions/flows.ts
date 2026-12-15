@@ -40,6 +40,16 @@
  *   FLOWS_START_TREE     the git tree the node started on
  *   FLOWS_FINAL_MESSAGE  a file holding the agent's final message, which closing-account reads
  *
+ * check-passes keeps its whole output in the artifacts folder as check-passes-<tree>.txt,
+ * named after the tree checks/worktree-tree prints when the check starts, or after the
+ * script's pid when no tree can be read, on passes and failures alike. A failing
+ * check-passes message shows the last 40 lines, then names that file and says to read
+ * it, then ends with its instruction, so the agent reads the failure instead of running
+ * the check again; a check still failing at the end leaves the file for whoever reads
+ * flows-failed.txt. The extension does not write the file: check-passes does, and when
+ * ARTIFACTS_DIR is empty or cannot be written there is no file and the message is as it
+ * was before.
+ *
  * The current tree comes from checks/worktree-tree, the same script this extension takes
  * the node's start tree with. The start tree is kept in the Run's artifacts folder at
  * flows-start-tree: Archon opens a new pi session for each attempt of a node, and a retry

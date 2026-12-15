@@ -1,17 +1,61 @@
 #!/bin/sh
 # check-passes: runs the project's check command, FLOWS_CHECK, in the worktree and passes
-# when it exits 0. The Flows extension sets FLOWS_CHECK from the marker's check field. On
-# failure it prints the last lines of the check's output and a line saying what to do next,
-# so the agent is sent back with what broke and how to fix it.
+# when it exits 0. The Flows extension sets FLOWS_CHECK from the marker's check field.
+#
+# Every run writes the check's combined standard output and standard error to a file in
+# the Run's artifacts folder (ARTIFACTS_DIR): check-passes-<tree>.txt, where <tree> is the
+# git tree checks/worktree-tree prints for the worktree as it stands when the check starts,
+# so runs on different files never share a file. When that tree cannot be read, the name
+# carries this script's pid instead, which still keeps each run's file apart. On failure it
+# prints the last 40 lines of the output, then the output file's absolute path, then a line
+# saying what to do next, so the agent is sent back with what broke and how to fix it. When
+# ARTIFACTS_DIR is empty or cannot be written, no file is written and the failure message
+# is the last 40 lines and the instruction only, as before.
 set -eu
 if [ -z "${FLOWS_CHECK:-}" ]; then
 	printf '%s\n' 'check-passes: FLOWS_CHECK is not set, so the Workflow names no check command; say in the final message that the check command is missing.'
 	exit 1
 fi
-if out=$(sh -c "$FLOWS_CHECK" 2>&1); then
+
+# The output file, when the artifacts folder can be written. Its folder is made absolute
+# first, so the failure message names a path the agent can open from anywhere.
+output_file=""
+artifacts_dir=${ARTIFACTS_DIR:-}
+if [ -n "$artifacts_dir" ]; then
+	case $artifacts_dir in
+	/*) ;;
+	*) artifacts_dir=$PWD/$artifacts_dir ;;
+	esac
+
+	if mkdir -p "$artifacts_dir" 2>/dev/null; then
+		tree=$("$(dirname "$0")/worktree-tree" 2>/dev/null) || tree=""
+
+		if [ -n "$tree" ]; then
+			output_file=$artifacts_dir/check-passes-$tree.txt
+		else
+			output_file=$artifacts_dir/check-passes-$$.txt
+		fi
+	fi
+fi
+
+# The check runs into a temporary file, so its whole output reaches the output file
+# unchanged and its last 40 lines can still be shown on failure.
+temporary_output=$(mktemp "${TMPDIR:-/tmp}/flows-check-passes.XXXXXX") || exit 1
+trap 'rm -f "$temporary_output"' EXIT
+status=0
+sh -c "$FLOWS_CHECK" >"$temporary_output" 2>&1 || status=$?
+
+if [ -n "$output_file" ] && ! { cat "$temporary_output" >"$output_file"; } 2>/dev/null; then
+	output_file=""
+fi
+
+if [ "$status" -eq 0 ]; then
 	exit 0
 fi
-printf "check-passes: the project's check failed:\n%s\n%s\n" \
-	"$(printf '%s\n' "$out" | tail -40)" \
-	'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.'
+
+printf "check-passes: the project's check failed:\n%s\n" "$(tail -40 "$temporary_output")"
+if [ -n "$output_file" ]; then
+	printf 'The whole output of the check is in %s; read it to find the failure.\n' "$output_file"
+fi
+printf '%s\n' 'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.'
 exit 1

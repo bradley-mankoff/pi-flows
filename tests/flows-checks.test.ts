@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,7 +20,10 @@ const runCheck = (name: string, args: Array<string>, cwd: string, env: Record<st
 	const result = spawnSync(join(checks, name), args, {
 		cwd,
 		encoding: "utf8",
-		env: { ...process.env, ...env },
+		// No artifacts folder unless the test names one: when `npm test` itself runs as a
+		// node's check, this process inherits the Run's ARTIFACTS_DIR, and a check run here
+		// must not write into the real Run's folder or name a file the test did not ask for.
+		env: { ...process.env, ARTIFACTS_DIR: "", ...env },
 	});
 
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -45,6 +48,63 @@ const makeRepo = (dir: string): string => {
 	execFileSync("git", ["-C", dir, "commit", "-qm", "start"]);
 
 	return execFileSync("git", ["-C", dir, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+};
+
+/** A git repo, the artifacts folder beside it, and the tree the repo starts on. */
+type RepoAndArtifacts = { repo: string; artifacts: string; startTree: string };
+
+/**
+ * A git repo in dir/repo and an artifacts folder beside it, outside the repo so a check
+ * writing its output there is not itself part of the tree that output file is named for.
+ */
+const makeRepoAndArtifacts = (dir: string): RepoAndArtifacts => {
+	const repo = join(dir, "repo");
+	const artifacts = join(dir, "artifacts");
+	const startTree = makeRepo(repo);
+	mkdirSync(artifacts, { recursive: true });
+
+	return { repo, artifacts, startTree };
+};
+
+/** The closing instruction a failing check-passes message ends with, as README.md documents it. */
+const checkPassesClosingInstruction =
+	"Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.";
+
+/**
+ * The message a failing check-passes prints for a check that printed one line then the
+ * failing line, naming the output file in it when the check wrote its output to one.
+ */
+const failingCheckMessage = (outputFile?: string): string =>
+	[
+		"check-passes: the project's check failed:",
+		"first line",
+		"the failing line",
+		...(outputFile === undefined ? [] : [`The whole output of the check is in ${outputFile}; read it to find the failure.`]),
+		checkPassesClosingInstruction,
+		"",
+	].join("\n");
+
+/**
+ * A passing and a failing check run against an artifacts folder no output file can be
+ * written to still behave as check-passes did before it wrote one: the pass passes
+ * silently, and the failure shows the last lines and the instruction, with no file named.
+ */
+const assertPassesAndFailsAsBeforeWithoutOutputFile = (cwd: string, artifactsDir: string): void => {
+	const passed = runCheck("check-passes", [], cwd, {
+		ARTIFACTS_DIR: artifactsDir,
+		FLOWS_CHECK: String.raw`printf 'the check passed\n'`,
+	});
+
+	assert.equal(passed.status, 0);
+	assert.equal(passed.stdout, "");
+
+	const failed = runCheck("check-passes", [], cwd, {
+		ARTIFACTS_DIR: artifactsDir,
+		FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3`,
+	});
+
+	assert.equal(failed.status, 1);
+	assert.equal(failed.stdout, failingCheckMessage());
 };
 
 test("changed-files fails when nothing changed, including an empty commit, and passes when a file changed", () => {
@@ -100,6 +160,21 @@ test("check-passes passes when the command in FLOWS_CHECK exits 0", () => {
 	});
 });
 
+test("check-passes writes a failing check's whole output to a file in the artifacts folder, including what the last 40 lines leave out", () => {
+	inTempDir((dir) => {
+		const { repo, artifacts, startTree } = makeRepoAndArtifacts(dir);
+		const checkCommand = String.raw`printf 'the failing test: the early failure\n' >&2; i=1; while [ "$i" -le 50 ]; do printf 'passing test %s\n' "$i"; i=$((i + 1)); done; printf 'summary: 50 passed, 1 failed\n'; exit 3`;
+		const failed = runCheck("check-passes", [], repo, { ARTIFACTS_DIR: artifacts, FLOWS_CHECK: checkCommand });
+		assert.equal(failed.status, 1);
+		assert.equal(failed.stdout.includes("the failing test: the early failure"), false);
+		const outputFile = join(artifacts, `check-passes-${startTree}.txt`);
+		const output = readFileSync(outputFile, "utf8");
+		assert.equal(output.includes("the failing test: the early failure\n"), true);
+		assert.equal(output.includes("passing test 50\n"), true);
+		assert.equal(output.includes("summary: 50 passed, 1 failed\n"), true);
+	});
+});
+
 test("check-passes says the Workflow names no check command when FLOWS_CHECK is not set", () => {
 	inTempDir((dir) => {
 		const unset = runCheck("check-passes", [], dir, { FLOWS_CHECK: "" });
@@ -115,16 +190,129 @@ test("check-passes prints a failing check's output and the instruction for fixin
 	inTempDir((dir) => {
 		const failed = runCheck("check-passes", [], dir, { FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3` });
 		assert.equal(failed.status, 1);
-		assert.equal(
-			failed.stdout,
-			[
-				"check-passes: the project's check failed:",
-				"first line",
-				"the failing line",
-				"Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.",
-				"",
-			].join("\n"),
-		);
+		assert.equal(failed.stdout, failingCheckMessage());
+	});
+});
+
+test("check-passes names the output file in a failing message, says to read it, and ends with the instruction for fixing it", () => {
+	inTempDir((dir) => {
+		const { repo, artifacts, startTree } = makeRepoAndArtifacts(dir);
+
+		const failed = runCheck("check-passes", [], repo, {
+			ARTIFACTS_DIR: artifacts,
+			FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3`,
+		});
+
+		assert.equal(failed.status, 1);
+		assert.equal(failed.stdout, failingCheckMessage(join(artifacts, `check-passes-${startTree}.txt`)));
+	});
+});
+
+test("check-passes writes a passing check's whole output to the artifacts folder too", () => {
+	inTempDir((dir) => {
+		const { repo, artifacts, startTree } = makeRepoAndArtifacts(dir);
+
+		const passed = runCheck("check-passes", [], repo, {
+			ARTIFACTS_DIR: artifacts,
+			FLOWS_CHECK: String.raw`printf 'the check passed\n'`,
+		});
+
+		assert.equal(passed.status, 0);
+		assert.equal(passed.stdout, "");
+		assert.equal(readFileSync(join(artifacts, `check-passes-${startTree}.txt`), "utf8"), "the check passed\n");
+	});
+});
+
+test("check-passes gives runs on different files different output files, and leaves the first run's file as it was", () => {
+	inTempDir((dir) => {
+		const { repo, artifacts, startTree } = makeRepoAndArtifacts(dir);
+		const firstEnv = { ARTIFACTS_DIR: artifacts, FLOWS_CHECK: String.raw`printf 'first run\n'` };
+		assert.equal(runCheck("check-passes", [], repo, firstEnv).status, 0);
+		writeFileSync(join(repo, "work.txt"), "the work\n");
+		const secondEnv = { ARTIFACTS_DIR: artifacts, FLOWS_CHECK: String.raw`printf 'second run\n'` };
+		assert.equal(runCheck("check-passes", [], repo, secondEnv).status, 0);
+		const files = readdirSync(artifacts);
+		assert.equal(files.length, 2);
+		assert.equal(readFileSync(join(artifacts, `check-passes-${startTree}.txt`), "utf8"), "first run\n");
+		const contents = files.map((file) => readFileSync(join(artifacts, file), "utf8")).sort();
+		assert.deepEqual(contents, ["first run\n", "second run\n"]);
+	});
+});
+
+test("check-passes behaves as before when ARTIFACTS_DIR is empty", () => {
+	inTempDir((dir) => {
+		const failed = runCheck("check-passes", [], dir, {
+			ARTIFACTS_DIR: "",
+			FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3`,
+		});
+
+		assert.equal(failed.status, 1);
+		assert.equal(failed.stdout, failingCheckMessage());
+	});
+});
+
+test("check-passes behaves as before when ARTIFACTS_DIR cannot be written", () => {
+	inTempDir((dir) => {
+		const artifactsFile = join(dir, "artifacts");
+		writeFileSync(artifactsFile, "a file, not a folder\n");
+
+		assertPassesAndFailsAsBeforeWithoutOutputFile(dir, artifactsFile);
+	});
+});
+
+test("check-passes behaves as before when its output file cannot be written", () => {
+	inTempDir((dir) => {
+		const { repo, artifacts, startTree } = makeRepoAndArtifacts(dir);
+		const outputFileName = `check-passes-${startTree}.txt`;
+		// A folder named like the output file: the check cannot write its output over it,
+		// whatever the permissions on the artifacts folder, with no chmod to undo.
+		mkdirSync(join(artifacts, outputFileName), { recursive: true });
+
+		assertPassesAndFailsAsBeforeWithoutOutputFile(repo, artifacts);
+		assert.deepEqual(readdirSync(artifacts), [outputFileName]);
+	});
+});
+
+test("check-passes names its output file after its pid when no tree can be read", () => {
+	inTempDir((dir) => {
+		const artifacts = join(dir, "artifacts");
+		mkdirSync(artifacts, { recursive: true });
+
+		const passed = runCheck("check-passes", [], dir, {
+			ARTIFACTS_DIR: artifacts,
+			FLOWS_CHECK: String.raw`printf 'the check passed\n'`,
+		});
+
+		assert.equal(passed.status, 0);
+		const files = readdirSync(artifacts);
+		assert.equal(files.length, 1);
+		assert.match(files[0], /^check-passes-\d+\.txt$/);
+		assert.equal(readFileSync(join(artifacts, files[0]), "utf8"), "the check passed\n");
+	});
+});
+
+test("check-passes writes no output file when the test passes no ARTIFACTS_DIR, even if this process inherited one", () => {
+	inTempDir((dir) => {
+		const artifacts = join(dir, "artifacts");
+		mkdirSync(artifacts, { recursive: true });
+		const inheritedArtifactsDir = process.env.ARTIFACTS_DIR;
+		process.env.ARTIFACTS_DIR = artifacts;
+
+		try {
+			const failed = runCheck("check-passes", [], dir, {
+				FLOWS_CHECK: String.raw`printf 'first line\nthe failing line\n'; exit 3`,
+			});
+
+			assert.equal(failed.status, 1);
+			assert.equal(failed.stdout, failingCheckMessage());
+			assert.equal(readdirSync(artifacts).length, 0);
+		} finally {
+			if (inheritedArtifactsDir === undefined) {
+				delete process.env.ARTIFACTS_DIR;
+			} else {
+				process.env.ARTIFACTS_DIR = inheritedArtifactsDir;
+			}
+		}
 	});
 });
 
@@ -200,7 +388,7 @@ test("closing-account passes when every line of the account is marked met", () =
 test("file-exists finds a relative path in the Run's artifacts folder, where research and demo nodes write", () => {
 	inTempDir((dir) => {
 		const artifacts = join(dir, "artifacts");
-		execFileSync("mkdir", ["-p", artifacts]);
+		mkdirSync(artifacts, { recursive: true });
 		writeFileSync(join(artifacts, "findings.md"), "the answer\n");
 		assert.equal(runCheck("file-exists", ["findings.md"], dir, { ARTIFACTS_DIR: artifacts }).status, 0);
 	});
