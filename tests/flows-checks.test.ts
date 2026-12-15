@@ -161,7 +161,7 @@ test("changed-files fails when nothing changed, including an empty commit, and p
 		assert.equal(unchanged.status, 1);
 		assert.equal(
 			unchanged.stdout,
-			"changed-files: the work changed no files from the tree the node started on. Make the change the task asks for and commit it; an empty commit does not count.\n",
+			"changed-files: the work changed no files from the tree the node started on. If the task needs a change, make it and commit it; an empty commit does not count. If you are sure the task needs none, do not invent one: say why in the final message and finish again, and the failure is recorded for whoever runs the Workflow.\n",
 		);
 
 		execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-qm", "an empty commit"]);
@@ -610,7 +610,7 @@ test("closing-account without an account ends by asking for the account in the s
 	});
 });
 
-test("closing-account names an unmet line and ends with the instruction to do the work it names", () => {
+test("closing-account names an unmet line and ends with the instruction to do the work it names, or to keep it unmet and finish again when it is out of reach", () => {
 	inTempDir((dir) => {
 		const finalMessage = writeFinalMessage(
 			dir,
@@ -629,7 +629,7 @@ test("closing-account names an unmet line and ends with the instruction to do th
 				"closing-account: the closing account marks a criterion unmet:",
 				"- unmet: the extension sends the agent back — the check has not run in a session yet.",
 				"",
-				"Do the work each unmet line names, run the project's check again, then end with a fresh account; mark a criterion met only with evidence of it, never by rewording the line.",
+				"Do the work each unmet line names, run the project's check again, then end with a fresh account. If a line is out of your reach because it needs a person or something outside this worktree, keep it marked unmet, say what it needs, and finish again. Mark a criterion met only with evidence of it, never by rewording the line.",
 				"",
 			].join("\n"),
 		);

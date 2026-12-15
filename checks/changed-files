@@ -6,6 +6,6 @@ set -eu
 start=${FLOWS_START_TREE:?changed-files: FLOWS_START_TREE is not set}
 tree=$("$(dirname "$0")/worktree-tree")
 if [ "$tree" = "$start" ]; then
-	printf '%s\n' 'changed-files: the work changed no files from the tree the node started on. Make the change the task asks for and commit it; an empty commit does not count.'
+	printf '%s\n' 'changed-files: the work changed no files from the tree the node started on. If the task needs a change, make it and commit it; an empty commit does not count. If you are sure the task needs none, do not invent one: say why in the final message and finish again, and the failure is recorded for whoever runs the Workflow.'
 	exit 1
 fi

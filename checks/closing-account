@@ -4,7 +4,8 @@
 # "- met:" with its evidence or "- unmet:" with what is missing. It fails when the account
 # is missing, and when a line is marked unmet it prints that line, so the agent is sent
 # back with what it said was still missing. Each failure message ends with what to do about
-# it: end with the account, or do the work an unmet line names. The Flows extension writes
+# it: end with the account, do the work an unmet line names, or keep a line that is out
+# of reach marked unmet, say what it needs, and finish again. The Flows extension writes
 # the agent's final message to the file FLOWS_FINAL_MESSAGE names.
 set -eu
 path=${FLOWS_FINAL_MESSAGE:?closing-account: FLOWS_FINAL_MESSAGE is not set}
@@ -19,6 +20,6 @@ if ! printf '%s\n' "$account" | grep -q -i -E '^[[:space:]]*-[[:space:]]*(met|un
 fi
 unmet=$(printf '%s\n' "$account" | grep -i -E '^[[:space:]]*-[[:space:]]*unmet:' || true)
 if [ -n "$unmet" ]; then
-	printf "closing-account: the closing account marks a criterion unmet:\n%s\n\nDo the work each unmet line names, run the project's check again, then end with a fresh account; mark a criterion met only with evidence of it, never by rewording the line.\n" "$unmet"
+	printf "closing-account: the closing account marks a criterion unmet:\n%s\n\nDo the work each unmet line names, run the project's check again, then end with a fresh account. If a line is out of your reach because it needs a person or something outside this worktree, keep it marked unmet, say what it needs, and finish again. Mark a criterion met only with evidence of it, never by rewording the line.\n" "$unmet"
 	exit 1
 fi

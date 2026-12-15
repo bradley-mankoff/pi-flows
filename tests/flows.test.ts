@@ -212,7 +212,7 @@ const treeOf = (cwd: string): string =>
 
 /** The message changed-files prints, whose closing instruction is the Bead's; a send-back carries it whole. */
 const changedFilesFailure =
-	"changed-files: the work changed no files from the tree the node started on. Make the change the task asks for and commit it; an empty commit does not count.";
+	"changed-files: the work changed no files from the tree the node started on. If the task needs a change, make it and commit it; an empty commit does not count. If you are sure the task needs none, do not invent one: say why in the final message and finish again, and the failure is recorded for whoever runs the Workflow.";
 
 /** Commit a file in the temporary repo, as the work agent's commit does. */
 const commitFile = (repo: string, name: string, text: string, message: string): void => {

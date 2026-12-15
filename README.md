@@ -48,15 +48,17 @@ Each check's failure message ends with its instruction:
 
 - `closing-account`, no account: end the final message with the account in the stated form.
   With a line marked unmet: do the work each unmet line names, run the project's check
-  again, then end with a fresh account; mark a criterion met only with evidence of it,
-  never by rewording the line.
+  again, then end with a fresh account. If a line is out of your reach because it needs a
+  person or something outside this worktree, keep it marked unmet, say what it needs, and
+  finish again. Mark a criterion met only with evidence of it, never by rewording the line.
 - `check-passes`: read the failure above and, when a file is named, the whole output in
   that file; fix the cause in the code or the test that is wrong, and run the check again
   before finishing; do not skip, delete or weaken a test to make it pass. A marker that
   names no check command instead says the check command is missing, because the Workflow
   owns that setting rather than the agent.
-- `changed-files`: make the change the task asks for and commit it; an empty commit does
-  not count.
+- `changed-files`: if the task needs a change, make it and commit it; an empty commit does
+  not count. If you are sure the task needs none, do not invent one: say why in the final
+  message and finish again, and the failure is recorded for whoever runs the Workflow.
 - `file-exists`: write the named file at that path before finishing.
 - `no-changes`: undo the changes to files (this node only reads), and give the answer in
   the final message.
