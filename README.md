@@ -23,7 +23,7 @@ definition of done differs gets a forked Workflow with that node's flows file.
 
 - `node`: the node's name; it prefixes each line of the failure report in `flows-failed.txt`.
 - `flows`: folder holding one file per node, named after the node, one check per line.
-- `artifacts`: folder for the Run's notes; a check still failing at the end is written to `flows-failed.txt` there, and `check-passes` writes each run's whole output there too (see Settings). Its path must be absolute; a marker naming a relative path is ignored, so a placeholder cannot choose a folder.
+- `artifacts`: folder for the Run's notes; a check still failing at the end is written to `flows-failed.txt` there, `check-passes` writes each run's whole output there, and `check-passes` keeps its record of check runs there too: `check-passes-runs.txt`, beside the output files (see Settings for its name and line format). Its path must be absolute; a marker naming a relative path is ignored, so a placeholder cannot choose a folder.
 - `check`: optional; the command `check-passes` runs.
 
 ## What a send-back says
@@ -68,14 +68,58 @@ The extension sets `FLOWS_CHECK` from the marker's `check` field. Its default is
 marker with no `check` field sets `FLOWS_CHECK` to `""`, and `check-passes` then fails, saying
 the Workflow names no check command.
 
-`check-passes` writes the command's combined standard output and standard error to a file in
-`ARTIFACTS_DIR` on every run, pass or fail: `check-passes-<tree>.txt`, where `<tree>` is the git
-tree `checks/worktree-tree` prints for the worktree as it stands when the check starts, so two
-runs on different files never share a file. When that tree cannot be read, the file is named
-`check-passes-<pid>.txt` after the script's pid, which also keeps each run's file apart. A
-check still failing at the end leaves its file there for whoever reads `flows-failed.txt`.
+`check-passes` writes the command's combined standard output and standard error to a file
+`mktemp` creates for that run alone in `ARTIFACTS_DIR`, on every run, pass or fail:
+`check-passes-<tree>-<fingerprint>-<unique>`, where `<tree>` is the git tree
+`checks/worktree-tree` prints for the worktree as it stands when the check starts,
+`<fingerprint>` is the lowercase hex SHA-256 of the exact bytes of the check command, and
+`<unique>` is the random suffix `mktemp` puts in place of the `XXXXXX` in its template. No
+two runs share a file: not runs on different files or with different commands, not the same
+command run again on the same tree after a failure, and not two runs of one Run at the same
+time, so a later run cannot overwrite the output an earlier run's record line points to.
+When that tree cannot be read, the file is named `check-passes-<unique>`; when no SHA-256
+tool is available to fingerprint the command, the file is named
+`check-passes-<tree>-<unique>`, still created for that run alone. A check still failing at the
+end leaves its file there for whoever reads `flows-failed.txt`.
 When `ARTIFACTS_DIR` is empty or cannot be written, no file is written and a failing message
 shows only the last 40 lines, as before.
+
+`check-passes` also keeps a record of its runs in `ARTIFACTS_DIR`, in a file named
+`check-passes-runs.txt`, beside those output files. The record and the output files are part
+of this package's interface. After every run that read a tree and wrote its output file,
+`check-passes` adds one line to the record:
+
+```
+<tree> <command-fingerprint> <passed|failed> <output-file>
+```
+
+One line per run, the four fields separated by a single space, the output file's absolute
+path as the rest of the line (so it may contain spaces). `<tree>` is the git tree
+`checks/worktree-tree` prints for the worktree as it stands when the run starts, committed
+or not, with git-ignored files left out, so a commit alone does not change it.
+`<command-fingerprint>` is the lowercase hex SHA-256 of the exact bytes of the check
+command, with no trailing newline added — for example, `printf %s "$FLOWS_CHECK" | shasum -a 256`
+prints that fingerprint followed by ` -`. `<passed|failed>` says whether the command exited
+0. `<output-file>` is that run's `check-passes-<tree>-<fingerprint>-<unique>` named above,
+so it holds that run's own output. A reader takes the path from the line: the `<unique>`
+part is `mktemp`'s random suffix, so a reader cannot compute the file name from the tree
+and the command alone. A run with a different command on the same tree, or the same command
+run again on the same tree after a failure, writes a new file of its own and leaves the
+earlier run's file where its line points to it, while the same command on the same tree
+after a pass does not run again at all.
+
+Before running the command, `check-passes` passes at once, with no output, when the record
+holds a passing line with the same tree and the same command fingerprint, so a send-back
+caused by another check does not run the same check on the same files again. A changed file,
+committed or not, changes the tree and runs it again, as does a different command; a failure
+always runs again. `check-passes` is the record's only writer. A reader of the record must
+compute the tree for the files it is looking at and the fingerprint of its own command, and
+compare both with a line before trusting it: a line whose tree or command fingerprint differs
+says nothing about the reader's files or command, and only a line marked `passed` says the
+check passed on those files. When the folder is not a git checkout, `worktree-tree` fails, no
+SHA-256 tool is available to fingerprint the command, or the record cannot be read or written,
+`check-passes` runs the check exactly as it did before there was a record: no line is trusted,
+and no line is added for a run that read no tree or wrote no output file.
 
 The extension also sets, for every check:
 

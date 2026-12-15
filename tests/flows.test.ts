@@ -419,6 +419,29 @@ test("the marker's check field is the command check-passes runs", () => {
 	}
 });
 
+test("a send-back that only rewrites the final message does not run check-passes again on the same files", () => {
+	const workspace = makeWorkspace({ work: ["closing-account", "check-passes"] });
+
+	try {
+		const counter = join(workspace.dir, "counter.txt");
+		const check = String.raw`printf 'run\n' >> '${counter}'`;
+
+		const run = runPi(workspace, `${markerFor(workspace, "work", { check })}\nDo the work.`, [
+			{ text: "done" },
+			{ text: "Acceptance criteria:\n- met: the check passes — the counter file shows one run." },
+		]);
+
+		assert.equal(run.status, 0, run.stderr || run.stdout);
+		assert.equal(run.requests.length, 2);
+		const sentBack = sentBacksOf(run);
+		assert.equal(sentBack.length, 1);
+		assert.match(textOf(sentBack[0]), /closing-account: the final message has no closing account/);
+		assert.equal(readFileSync(counter, "utf8"), "run\n");
+	} finally {
+		clearWorkspace(workspace);
+	}
+});
+
 test("pi's event loop keeps running while a check runs, so the rest of the process is not frozen", () => {
 	const workspace = makeWorkspace({ work: ["check-passes"] });
 

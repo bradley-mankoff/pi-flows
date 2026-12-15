@@ -40,15 +40,30 @@
  *   FLOWS_START_TREE     the git tree the node started on
  *   FLOWS_FINAL_MESSAGE  a file holding the agent's final message, which closing-account reads
  *
- * check-passes keeps its whole output in the artifacts folder as check-passes-<tree>.txt,
- * named after the tree checks/worktree-tree prints when the check starts, or after the
- * script's pid when no tree can be read, on passes and failures alike. A failing
- * check-passes message shows the last 40 lines, then names that file and says to read
- * it, then ends with its instruction, so the agent reads the failure instead of running
- * the check again; a check still failing at the end leaves the file for whoever reads
- * flows-failed.txt. The extension does not write the file: check-passes does, and when
- * ARTIFACTS_DIR is empty or cannot be written there is no file and the message is as it
- * was before.
+ * check-passes keeps its whole output in the artifacts folder as
+ * check-passes-<tree>-<fingerprint>-<unique>, named after the tree checks/worktree-tree prints
+ * when the check starts and a fingerprint of the exact command, where <unique> is the random
+ * suffix of the file mktemp creates for that run alone, so neither a different command on the
+ * same tree, nor the same command run again after a failure, nor two runs at the same time
+ * can overwrite an earlier run's output, on passes and failures alike. When no tree can
+ * be read the file is check-passes-<unique>, and when no SHA-256 tool can fingerprint the
+ * command it is check-passes-<tree>-<unique>. A failing check-passes message shows the
+ * last 40 lines, then names that file and says to read it, then ends with its
+ * instruction, so the agent reads the failure instead of running the check again; a check
+ * still failing at the end leaves the file for whoever reads flows-failed.txt. The
+ * extension does not write the file: check-passes does, and when ARTIFACTS_DIR is empty or
+ * cannot be written there is no file and the message is as it was before.
+ *
+ * check-passes also keeps the record of its runs in the artifacts folder, in
+ * check-passes-runs.txt beside the output files: one line per run holding the tree, a
+ * fingerprint of the exact command (its hex SHA-256), whether it passed, and the output
+ * file's absolute path. It passes at once, without running the command, when the record
+ * already holds a pass on the same tree with the same command, so a send-back from
+ * another check costs no second run; README.md documents the record's file name and line
+ * format as part of this package's interface. check-passes is the record's only writer,
+ * and a reader must compare the tree and command fingerprint with its own before trusting
+ * a line; when the tree cannot be read, no SHA-256 tool can fingerprint the command, or
+ * the record cannot be read or written, the check runs as it did before there was a record.
  *
  * The current tree comes from checks/worktree-tree, the same script this extension takes
  * the node's start tree with. The start tree is kept in the Run's artifacts folder at
