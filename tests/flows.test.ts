@@ -267,8 +267,8 @@ test("each send-back starts by naming which send-back it is of two, before the f
 		assert.equal(run.status, 0, run.stderr || run.stdout);
 		const sentBack = sentBacksOf(run).map(textOf);
 		assert.equal(sentBack.length, 2);
-		assert.equal(sentBack[0], `This is send-back 1 of 2; you may not finish until the checks pass.\n\n${changedFilesFailure}`);
-		assert.equal(sentBack[1], `This is send-back 2 of 2; you may not finish until the checks pass.\n\n${changedFilesFailure}`);
+		assert.equal(sentBack[0], `This is send-back 1 of 2.\n\n${changedFilesFailure}`);
+		assert.equal(sentBack[1], `This is send-back 2 of 2.\n\n${changedFilesFailure}`);
 	} finally {
 		clearWorkspace(workspace);
 	}
