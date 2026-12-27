@@ -33,12 +33,12 @@ message. It begins with a line naming the send-back, then the message of each ch
 that failed, which ends with what to do about it in the agent's terms:
 
 ```
-This is send-back 1 of 2; you may not finish until the checks pass.
+This is send-back 1 of 2.
 
 check-passes: the project's check failed:
 <the last lines of the check's output>
 The whole output of the check is in <that file's absolute path>; read it to find the failure.
-Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.
+Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass. If the check fails without your change too, or could only pass by something the task does not want, change nothing for it, show how you know in your closing message, and finish; the Epic Owner decides.
 ```
 
 Two send-backs are allowed per node. After the second, the agent may finish, and the
@@ -53,9 +53,11 @@ Each check's failure message ends with its instruction:
   finish again. Mark a criterion met only with evidence of it, never by rewording the line.
 - `check-passes`: read the failure above and, when a file is named, the whole output in
   that file; fix the cause in the code or the test that is wrong, and run the check again
-  before finishing; do not skip, delete or weaken a test to make it pass. A marker that
-  names no check command instead says the check command is missing, because the Workflow
-  owns that setting rather than the agent.
+  before finishing; do not skip, delete or weaken a test to make it pass. If the check
+  fails without your change too, or could only pass by something the task does not want,
+  change nothing for it, show how you know in the closing message, and finish; the Epic
+  Owner decides. A marker that names no check command instead says the check command is
+  missing, because the Workflow owns that setting rather than the agent.
 - `changed-files`: if the task needs a change, make it and commit it; an empty commit does
   not count. If you are sure the task needs none, do not invent one: say why in the final
   message and finish again, and the failure is recorded for whoever runs the Workflow.

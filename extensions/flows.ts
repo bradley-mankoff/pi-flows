@@ -429,7 +429,7 @@ const onBeforeSettle = async (
 	}
 
 	session.sendBacks += 1;
-	const sendBackLine = `This is send-back ${String(session.sendBacks)} of ${String(MAX_SEND_BACKS)}; you may not finish until the checks pass.`;
+	const sendBackLine = `This is send-back ${String(session.sendBacks)} of ${String(MAX_SEND_BACKS)}.`;
 
 	return {
 		entries: [
