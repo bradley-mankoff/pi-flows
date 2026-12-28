@@ -115,7 +115,7 @@ const assertOutputFilePath = (artifacts: string, tree: string, fingerprint: stri
 
 /** The closing instruction a failing check-passes message ends with, as README.md documents it. */
 const checkPassesClosingInstruction =
-	"Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.";
+	"Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass. If the check fails without your change too, or could only pass by something the task does not want, change nothing for it, show how you know in your closing message, and finish; the Epic Owner decides.";
 
 /**
  * The message a failing check-passes prints for a check that printed one line then the

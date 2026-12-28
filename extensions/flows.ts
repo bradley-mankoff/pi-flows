@@ -12,10 +12,10 @@
  * going, this extension reads the marker from the prompt through the handler's ctx, runs
  * the node's checks in the Run's worktree, and sends the agent back with a line naming the
  * send-back and the failing checks' messages. Each check's message ends with what to do
- * about it, so the agent knows how to get past it. Two send-backs are allowed per node;
- * when the agent finishes with a check still failing, the failures go to the Run's
- * artifacts folder as flows-failed.txt, and the next node or the Project Manager can read
- * them.
+ * about it, so the agent knows how to fix it, or how to finish when it is not its own to
+ * fix. Two send-backs are allowed per node; when the agent finishes with a check still
+ * failing, the failures go to the Run's artifacts folder as flows-failed.txt, and the next
+ * node or the Project Manager can read them.
  *
  * The marker is read from the context, never from process.env: a Run's nodes share this
  * loaded extension, so this process's environment is not one node's. Handlers use their
@@ -429,7 +429,7 @@ const onBeforeSettle = async (
 	}
 
 	session.sendBacks += 1;
-	const sendBackLine = `This is send-back ${String(session.sendBacks)} of ${String(MAX_SEND_BACKS)}; you may not finish until the checks pass.`;
+	const sendBackLine = `This is send-back ${String(session.sendBacks)} of ${String(MAX_SEND_BACKS)}.`;
 
 	return {
 		entries: [

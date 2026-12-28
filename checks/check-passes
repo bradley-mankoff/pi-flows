@@ -16,9 +16,10 @@
 # fingerprint the command, it is check-passes-<tree>-<unique>, still created for that
 # run alone. On failure it
 # prints the last 40 lines of the output, then the output file's absolute path, then a line
-# saying what to do next, so the agent is sent back with what broke and how to fix it. When
-# ARTIFACTS_DIR is empty or cannot be written, no file is written and the failure message
-# is the last 40 lines and the instruction only, as before.
+# saying what to do next, so the agent is sent back with what broke, how to fix it, and how
+# to finish when the failure is not its own to fix. When ARTIFACTS_DIR is empty or cannot
+# be written, no file is written and the failure message is the last 40 lines and the
+# instruction only, as before.
 #
 # Every run that read a tree and wrote its output also adds one line to the record of runs,
 # check-passes-runs.txt, in the same folder: the tree, a fingerprint of the exact command
@@ -130,5 +131,5 @@ printf "check-passes: the project's check failed:\n%s\n" "$(tail -40 "$temporary
 if [ -n "$output_file" ]; then
 	printf 'The whole output of the check is in %s; read it to find the failure.\n' "$output_file"
 fi
-printf '%s\n' 'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass.'
+printf '%s\n' 'Read the failure above, fix the cause in the code or the test that is wrong, and run the check again before finishing; do not skip, delete or weaken a test to make it pass. If the check fails without your change too, or could only pass by something the task does not want, change nothing for it, show how you know in your closing message, and finish; the Epic Owner decides.'
 exit 1
